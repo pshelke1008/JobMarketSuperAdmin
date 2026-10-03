@@ -1,0 +1,312 @@
+/* ==========================================================================
+   HELP & SUPPORT — RESPONSIVE DESIGN SYSTEM & POLISH
+   ========================================================================== */
+
+.support-page-wrapper {
+  max-width: 920px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-bottom: 40px;
+}
+
+/* Hero Section */
+.support-hero {
+  background: linear-gradient(135deg, #0F172A 0%, #344BFD 100%);
+  padding: 24px 20px;
+  text-align: center;
+  color: white;
+  position: relative;
+  overflow: hidden;
+  border-radius: 0px;
+  margin-bottom: 20px;
+  border: 1px solid #CBD5E1;
+}
+
+.support-hero::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: radial-gradient(circle at top right, rgba(255, 255, 255, 0.15) 0%, transparent 60%);
+  pointer-events: none;
+}
+
+.support-hero-title {
+  font-size: 22px;
+  margin-bottom: 8px;
+  font-weight: 800;
+  letter-spacing: -0.3px;
+}
+
+.support-hero-subtitle {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.9);
+  line-height: 1.5;
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+/* Card overrides for responsiveness */
+.support-card {
+  padding: 20px !important;
+  margin-bottom: 20px !important;
+  border: 1px solid #CBD5E1 !important;
+  background: #ffffff !important;
+  border-radius: 0px !important;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05) !important;
+}
+
+.support-info-card {
+  padding: 20px !important;
+  border: 1px solid #CBD5E1 !important;
+  background: #ffffff !important;
+  border-radius: 0px !important;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05) !important;
+}
+
+.support-ticket-form-card {
+  padding: 20px !important;
+  border: 1px solid #CBD5E1 !important;
+  background: #ffffff !important;
+  border-radius: 0px !important;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05) !important;
+}
+
+/* Contact Grid Cards */
+.support-contact-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+
+.support-contact-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 8px;
+  box-sizing: border-box;
+  width: 100%;
+}
+
+/* Responsive grid for input forms */
+.support-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.support-main-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+  align-items: start;
+}
+
+/* FAQ categories container with horizontal touch scroll on mobile */
+.support-faq-categories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid #E2E8F0;
+  padding-bottom: 12px;
+}
+
+/* Chevron animation inside FAQs */
+.faq-chevron {
+  transition: transform 0.2s ease;
+  color: #344BFD;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  background: #EFF6FF;
+  flex-shrink: 0;
+}
+
+.faq-chevron.expanded {
+  transform: rotate(180deg);
+  background: #344BFD;
+  color: #FFFFFF;
+}
+
+.faq-item {
+  border: 1px solid #E2E8F0;
+  border-radius: 0px;
+  background: #FFFFFF;
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+}
+
+.faq-item:hover {
+  border-color: #344BFD;
+}
+
+/* Mobile Ticket Card View */
+.mobile-cards-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mobile-ticket-card {
+  background: #FFFFFF;
+  border: 1px solid #CBD5E1;
+  border-radius: 0px;
+  padding: 14px;
+}
+
+.mobile-ticket-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.mobile-ticket-number {
+  font-size: 13px;
+  font-weight: 800;
+  color: #0F172A;
+}
+
+.mobile-ticket-subject {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #1E293B;
+  margin: 0 0 8px 0;
+}
+
+.mobile-ticket-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #64748B;
+}
+
+/* Desktop Table View */
+.desktop-table-view {
+  display: block;
+}
+
+/* Status Badges */
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 4px;
+}
+
+.status-open {
+  background: #EFF6FF;
+  color: #1D4ED8;
+  border: 1px solid #BFDBFE;
+}
+
+.status-in_progress {
+  background: #FEF3C7;
+  color: #D97706;
+  border: 1px solid #FDE68A;
+}
+
+.status-waiting_for_user {
+  background: #EDF2F7;
+  color: #475569;
+  border: 1px solid #CBD5E1;
+}
+
+.status-resolved {
+  background: #ECFDF5;
+  color: #059669;
+  border: 1px solid #A7F3D0;
+}
+
+.status-closed {
+  background: #F1F5F9;
+  color: #64748B;
+  border: 1px solid #E2E8F0;
+}
+
+/* Mobile Responsive Adjustments */
+@media (max-width: 768px) {
+  .support-page-wrapper {
+    padding: 0 10px;
+    margin-top: 10px;
+  }
+
+  .support-hero {
+    padding: 16px 12px;
+    margin-bottom: 14px;
+  }
+
+  .support-hero-title {
+    font-size: 18px;
+  }
+
+  .support-hero-subtitle {
+    font-size: 12px;
+  }
+
+  .support-main-grid {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+
+  .support-contact-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .support-form-grid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .support-card,
+  .support-info-card,
+  .support-ticket-form-card {
+    padding: 14px !important;
+    margin-bottom: 14px !important;
+  }
+
+  /* Horizontal swipeable tabs for FAQ categories on mobile */
+  .support-faq-categories {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 8px;
+    margin-bottom: 12px;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .support-faq-categories::-webkit-scrollbar {
+    display: none;
+  }
+
+  .support-faq-categories button {
+    flex-shrink: 0;
+    white-space: nowrap;
+    padding: 6px 12px !important;
+    font-size: 12px !important;
+  }
+
+  .desktop-table-view {
+    display: none;
+  }
+
+  .mobile-cards-view {
+    display: flex;
+  }
+}
