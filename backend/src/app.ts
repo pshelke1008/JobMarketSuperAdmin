@@ -6,7 +6,7 @@ import helmet from 'helmet';
 import adminRoutes from './modules/admin/routes/adminRoutes';
 import publicSettingsRoutes from './modules/admin/routes/publicSettingsRoutes';
 import authRoutes from './modules/auth/routes/authRoutes';
-import { adminSupportRouter } from './modules/support/routes/supportRoutes';
+import supportRouter, { adminSupportRouter } from './modules/support/routes/supportRoutes';
 import { adminAdvertisementRouter } from './modules/advertisements/routes/advertisementRoutes';
 import { errorHandler } from './middlewares/errorHandler';
 
@@ -38,8 +38,11 @@ app.use('/api/v1', publicSettingsRoutes);
 // Admin Routes (auth + RBAC enforced inside adminRoutes)
 app.use('/api/v1/admin', adminRoutes);
 
-// Admin Support Management Routes
+// Support Management Routes
+app.use('/api/support', supportRouter);
+app.use('/api/v1/support', supportRouter);
 app.use('/api/admin/support', adminSupportRouter);
+app.use('/api/v1/admin/support', adminSupportRouter);
 
 // Admin Advertisement Management Routes
 app.use('/api/v1/admin', adminAdvertisementRouter);

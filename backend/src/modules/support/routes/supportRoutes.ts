@@ -39,6 +39,8 @@ adminSupportRouter.use(requireAuth, requireRole(['admin']));
 
 adminSupportRouter.get('/', SupportController.adminListTickets);
 adminSupportRouter.get('/analytics', SupportController.adminGetAnalytics);
+adminSupportRouter.get('/tickets/:id', SupportController.getTicketDetails);
+adminSupportRouter.get('/:id', SupportController.getTicketDetails);
 adminSupportRouter.patch('/:id', SupportController.adminUpdateTicket);
 adminSupportRouter.post('/reply', SupportController.postMessage);
 adminSupportRouter.post('/assign', SupportController.adminAssignTicket);

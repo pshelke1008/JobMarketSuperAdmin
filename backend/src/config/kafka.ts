@@ -39,13 +39,22 @@ export const TOPICS = {
 
 let producer: Producer | null = null;
 let isConnected = false;
+let hasConnectionFailed = false;
 
 /**
  * Initialize and connect Kafka Producer
  */
 export async function getKafkaProducer(): Promise<Producer | null> {
+  if (process.env.KAFKA_ENABLED === 'false' || !process.env.KAFKA_BROKERS) {
+    return null;
+  }
+
   if (producer && isConnected) {
     return producer;
+  }
+
+  if (hasConnectionFailed) {
+    return null;
   }
 
   try {
@@ -60,6 +69,7 @@ export async function getKafkaProducer(): Promise<Producer | null> {
   } catch (error: any) {
     logger.warn(`⚠️ Kafka Producer connection failed: ${error?.message || error}. Continuing with in-memory processing.`);
     isConnected = false;
+    hasConnectionFailed = true;
     return null;
   }
 }
