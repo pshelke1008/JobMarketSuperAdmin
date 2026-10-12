@@ -4,7 +4,8 @@ import { useToast } from '../../../hooks/useToast';
 import { getInitials, safeJsonParse } from '../../../utils/helpers';
 import { ResumePreviewModal } from '../../../components/profile/ResumePreviewModal';
 import { AdminConfirmationModal } from '../components/AdminConfirmationModal';
-import { ShieldAlert, ShieldCheck } from 'lucide-react';
+import { UserDossierDrawer } from '../components/UserDossierDrawer';
+import { ShieldAlert, ShieldCheck, Eye } from 'lucide-react';
 
 export const WorkerManagementPage: React.FC = () => {
   const [workers, setWorkers] = useState<any[]>([]);
@@ -16,6 +17,10 @@ export const WorkerManagementPage: React.FC = () => {
   const [status, setStatus] = useState('');
   const [previewResume, setPreviewResume] = useState<any>(null);
   const [previewUserId, setPreviewUserId] = useState<string>('');
+
+  const [selectedWorker, setSelectedWorker] = useState<any>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerLoading, setDrawerLoading] = useState(false);
 
   // In-Screen Professional Confirmation Modal State
   const [confirmModal, setConfirmModal] = useState<{
@@ -64,6 +69,20 @@ export const WorkerManagementPage: React.FC = () => {
     e.preventDefault();
     setPage(1);
     fetchWorkers();
+  };
+
+  const handleOpenDrawer = async (userId: string) => {
+    try {
+      setDrawerLoading(true);
+      setDrawerOpen(true);
+      const details = await AdminApiService.getUser(userId);
+      setSelectedWorker(details);
+    } catch (err: any) {
+      showToast('Failed to fetch worker dossier', 'error');
+      setDrawerOpen(false);
+    } finally {
+      setDrawerLoading(false);
+    }
   };
 
   const handleStatusChange = (userId: string, newStatus: 'ACTIVE' | 'INACTIVE' | 'BLOCKED', workerName?: string) => {
@@ -191,7 +210,12 @@ export const WorkerManagementPage: React.FC = () => {
               </thead>
               <tbody>
                 {workers.map((worker) => (
-                  <tr key={worker.id}>
+                  <tr 
+                    key={worker.id}
+                    onClick={() => handleOpenDrawer(worker.id)}
+                    style={{ cursor: 'pointer', transition: 'background-color 0.15s ease' }}
+                    className="clickable-user-row"
+                  >
                     <td>
                       <div style={{ width: '32px', height: '32px', borderRadius: '50%', background: '#10b981', color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 'bold', fontSize: '12px', overflow: 'hidden' }}>
                         {worker.profile_picture_url ? (
@@ -201,7 +225,11 @@ export const WorkerManagementPage: React.FC = () => {
                         )}
                       </div>
                     </td>
-                    <td><strong>{worker.name}</strong></td>
+                    <td>
+                      <strong style={{ color: 'var(--primary)', cursor: 'pointer' }}>
+                        {worker.name}
+                      </strong>
+                    </td>
                     <td>{worker.email} <br /><span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{worker.phone || '—'}</span></td>
                     <td><span className="status-badge" style={{ background: '#e0e4ff', color: '#1a2eb8' }}>{worker.trade_specialization || 'General Labor'}</span></td>
                     <td>
@@ -214,7 +242,8 @@ export const WorkerManagementPage: React.FC = () => {
                         <button
                           className="btn btn-outline"
                           style={{ padding: '4px 8px', fontSize: '11px', background: 'var(--surface)', border: '1px solid var(--border)' }}
-                          onClick={() => {
+                          onClick={(e) => {
+                            e.stopPropagation();
                             const resObj = safeJsonParse(worker.resume, null);
                             setPreviewResume(resObj);
                             setPreviewUserId(worker.id);
@@ -227,12 +256,23 @@ export const WorkerManagementPage: React.FC = () => {
                     <td>{new Date(worker.created_at).toLocaleDateString()}</td>
                     <td style={{ textAlign: 'right' }}>
                       <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
+                        <button
+                          className="btn btn-outline"
+                          style={{ padding: '4px 8px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenDrawer(worker.id);
+                          }}
+                          title="View Profile"
+                        >
+                          <Eye size={12} /> View
+                        </button>
                         {worker.status === 'BLOCKED' ? (
-                          <button className="btn btn-outline" style={{ padding: '4px 8px', fontSize: '11px' }} onClick={() => handleStatusChange(worker.id, 'ACTIVE', worker.name)}>
+                          <button className="btn btn-outline" style={{ padding: '4px 8px', fontSize: '11px' }} onClick={(e) => { e.stopPropagation(); handleStatusChange(worker.id, 'ACTIVE', worker.name); }}>
                             Activate
                           </button>
                         ) : (
-                          <button className="btn btn-outline" style={{ padding: '4px 8px', fontSize: '11px', color: 'var(--danger)' }} onClick={() => handleStatusChange(worker.id, 'BLOCKED', worker.name)}>
+                          <button className="btn btn-outline" style={{ padding: '4px 8px', fontSize: '11px', color: 'var(--danger)' }} onClick={(e) => { e.stopPropagation(); handleStatusChange(worker.id, 'BLOCKED', worker.name); }}>
                             Block
                           </button>
                         )}
@@ -259,6 +299,37 @@ export const WorkerManagementPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* User Dossier Drawer */}
+      <UserDossierDrawer
+        isOpen={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        loading={drawerLoading}
+        userData={selectedWorker}
+        onStatusChange={(userId, newStatus, name) => handleStatusChange(userId, newStatus, name)}
+        onResetPassword={async (userId) => {
+          try {
+            await AdminApiService.resetUserPassword(userId);
+            showToast('Password reset successfully', 'success');
+          } catch (e: any) {
+            showToast(e.message || 'Failed to reset password', 'error');
+          }
+        }}
+        onDeleteUser={async (userId) => {
+          try {
+            await AdminApiService.deleteUser(userId);
+            showToast('User deleted', 'success');
+            setDrawerOpen(false);
+            fetchWorkers();
+          } catch (e: any) {
+            showToast(e.message || 'Failed to delete user', 'error');
+          }
+        }}
+        onViewResume={(resume, userId) => {
+          setPreviewResume(resume);
+          setPreviewUserId(userId);
+        }}
+      />
       {previewResume && (
         <ResumePreviewModal
           resume={previewResume}

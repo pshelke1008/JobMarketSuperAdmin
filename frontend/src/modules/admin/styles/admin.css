@@ -745,3 +745,8 @@
 .action-btn.approve:hover {
   color: var(--success);
 }
+
+.clickable-user-row:hover {
+  background-color: #F8FAFC !important;
+}
+
