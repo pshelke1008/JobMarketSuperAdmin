@@ -21,6 +21,29 @@ export class AdminApiService {
     return json.data;
   }
 
+  static async getJobStats(): Promise<{ total: number; pending: number; approved: number; rejected: number; today: number }> {
+    try {
+      const res = await apiFetch('/api/v1/admin/jobs/stats');
+      const json = await res.json();
+      if (res.ok && json.data) return json.data;
+    } catch (e) {
+      // Fallback below
+    }
+    try {
+      const d = await this.getDashboard();
+      if (d?.stats) {
+        return {
+          total: Number(d.stats.total_jobs || 0),
+          pending: Number(d.stats.pending_jobs || 0),
+          approved: Number(d.stats.approved_jobs || 0),
+          rejected: Number(d.stats.rejected_jobs || 0),
+          today: Number(d.stats.jobs_today || 0)
+        };
+      }
+    } catch {}
+    return { total: 0, pending: 0, approved: 0, rejected: 0, today: 0 };
+  }
+
   // Users CRUD
   static async getUsers(params: any = {}) {
     const res = await apiFetch(`/api/v1/admin/users${getQueryString(params)}`);

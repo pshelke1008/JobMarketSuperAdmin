@@ -28,7 +28,10 @@ import {
   Bus,
   Building,
   Sparkles,
-  ListChecks
+  ListChecks,
+  Copy,
+  Check,
+  Hash
 } from 'lucide-react';
 
 export const JobsPage: React.FC = () => {
@@ -41,8 +44,17 @@ export const JobsPage: React.FC = () => {
   const [status, setStatus] = useState('');
 
   const [selectedJob, setSelectedJob] = useState<any>(null);
+  const [copiedJobId, setCopiedJobId] = useState<string | null>(null);
   const [detailsModalOpen, setDetailsModalOpen] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
+
+  const handleCopyJobId = (id: string) => {
+    if (!id) return;
+    navigator.clipboard.writeText(id);
+    setCopiedJobId(id);
+    showToast('Job ID copied to clipboard! 📋', 'success');
+    setTimeout(() => setCopiedJobId(null), 2500);
+  };
 
   // Modals for Publish, Unpublish & Delete with Reasons
   const [publishModalOpen, setPublishModalOpen] = useState(false);
@@ -310,13 +322,16 @@ export const JobsPage: React.FC = () => {
       {detailsModalOpen && selectedJob && (
         <div className="drawer-backdrop" onClick={() => setDetailsModalOpen(false)}>
           <div className="admin-drawer" style={{ width: '620px', maxWidth: '95vw', background: '#ffffff', borderRadius: '16px', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)' }} onClick={(e) => e.stopPropagation()}>
-            <div className="drawer-header" style={{ padding: '20px 24px', borderBottom: '1px solid #f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div className="drawer-header" style={{ padding: '20px 24px', borderBottom: '1px solid #f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
               <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   <h2 className="drawer-title" style={{ fontSize: '18px', fontWeight: '800', color: '#0f172a', margin: 0 }}>Job Details</h2>
                   <span className={`status-badge ${selectedJob.status === 'APPROVED' ? 'status-active' : selectedJob.status === 'REJECTED' ? 'status-blocked' : selectedJob.status === 'UNPUBLISHED' ? 'status-inactive' : 'status-pending'}`} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                     {selectedJob.status === 'APPROVED' ? <CheckCircle2 size={12} /> : selectedJob.status === 'REJECTED' ? <XCircle size={12} /> : selectedJob.status === 'UNPUBLISHED' ? <EyeOff size={12} /> : <Clock size={12} />}
                     {selectedJob.status === 'APPROVED' ? 'Live' : selectedJob.status === 'REJECTED' ? 'Rejected' : selectedJob.status === 'UNPUBLISHED' ? 'Unpublished' : 'Pending Review'}
+                  </span>
+                  <span style={{ fontSize: '11.5px', fontWeight: '700', fontFamily: 'monospace', background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', padding: '2px 8px', borderRadius: '5px' }}>
+                    ID: {selectedJob.id}
                   </span>
                 </div>
                 <p style={{ margin: '2px 0 0 0', fontSize: '12.5px', color: '#64748b' }}>Complete specifications and recruiter information for this listing</p>
@@ -336,7 +351,21 @@ export const JobsPage: React.FC = () => {
                   borderRadius="10px"
                 />
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <h3 style={{ fontSize: '19px', fontWeight: '800', color: '#0f172a', margin: '0 0 6px 0', lineHeight: 1.3 }}>{selectedJob.title}</h3>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                    <h3 style={{ fontSize: '19px', fontWeight: '800', color: '#0f172a', margin: 0, lineHeight: 1.3 }}>{selectedJob.title}</h3>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#ffffff', border: '1px solid #cbd5e1', padding: '3px 8px', borderRadius: '6px', fontSize: '12px' }}>
+                      <span style={{ color: '#64748b', fontWeight: '700', fontSize: '10.5px', letterSpacing: '0.4px', textTransform: 'uppercase' }}>Job ID:</span>
+                      <span style={{ fontFamily: 'monospace', fontWeight: '700', color: '#0f172a', userSelect: 'all' }}>{selectedJob.id}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyJobId(selectedJob.id)}
+                        style={{ background: 'none', border: 'none', padding: '2px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', color: copiedJobId === selectedJob.id ? '#16a34a' : '#2563eb' }}
+                        title="Copy Job ID"
+                      >
+                        {copiedJobId === selectedJob.id ? <Check size={13} /> : <Copy size={13} />}
+                      </button>
+                    </div>
+                  </div>
                   <div style={{ fontSize: '13px', color: '#475569', display: 'flex', flexDirection: 'column', gap: '5px' }}>
                     {selectedJob.company && selectedJob.company !== 'na' && (
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -369,6 +398,39 @@ export const JobsPage: React.FC = () => {
                   Job Metadata
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 16px', fontSize: '13.5px' }}>
+                  {/* Job ID Row */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', gridColumn: 'span 2', background: '#f8fafc', padding: '10px 14px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                    <div style={{ width: '28px', height: '28px', borderRadius: '6px', background: '#eff6ff', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                      <Hash size={15} style={{ color: '#2563eb' }} />
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                      <div>
+                        <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: '700', textTransform: 'uppercase' }}>Unique Job ID</span>
+                        <strong style={{ color: '#0f172a', fontFamily: 'monospace', fontSize: '13px', userSelect: 'all', wordBreak: 'break-all' }}>{selectedJob.id}</strong>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyJobId(selectedJob.id)}
+                        style={{
+                          background: copiedJobId === selectedJob.id ? '#dcfce7' : '#ffffff',
+                          border: copiedJobId === selectedJob.id ? '1px solid #86efac' : '1px solid #cbd5e1',
+                          borderRadius: '6px',
+                          padding: '4px 10px',
+                          fontSize: '12px',
+                          fontWeight: '600',
+                          color: copiedJobId === selectedJob.id ? '#15803d' : '#2563eb',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px'
+                        }}
+                        title="Copy Job ID to clipboard"
+                      >
+                        {copiedJobId === selectedJob.id ? <Check size={13} /> : <Copy size={13} />}
+                        <span>{copiedJobId === selectedJob.id ? 'Copied' : 'Copy ID'}</span>
+                      </button>
+                    </div>
+                  </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <div style={{ width: '28px', height: '28px', borderRadius: '6px', background: '#eff6ff', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                       <MapPin size={15} style={{ color: '#2563eb' }} />

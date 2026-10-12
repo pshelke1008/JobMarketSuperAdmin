@@ -2,6 +2,7 @@ import React from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { ToastProvider } from './hooks/useToast';
 import { AuthProvider } from './hooks/useAuth';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
 
 // Admin Layout & Pages
 import { AdminLayout } from './modules/admin/layouts/AdminLayout';
@@ -24,39 +25,42 @@ export const App: React.FC = () => {
   return (
     <ToastProvider>
       <AuthProvider>
-        <Routes>
-          {/* Auth */}
-          <Route path="/login" element={<AdminLoginPage />} />
-          <Route path="/admin/login" element={<AdminLoginPage />} />
+        <ErrorBoundary fallbackTitle="JobMarket SuperAdmin Error">
+          <Routes>
+            {/* Auth */}
+            <Route path="/login" element={<AdminLoginPage />} />
+            <Route path="/admin/login" element={<AdminLoginPage />} />
 
-          {/* Root Redirect */}
-          <Route path="/" element={<Navigate to="/admin/dashboard" replace />} />
+            {/* Root Redirect */}
+            <Route path="/" element={<Navigate to="/admin/dashboard" replace />} />
 
-          {/* Admin Nested Routes */}
-          <Route path="/admin" element={<AdminLayout />}>
-            <Route index element={<Navigate to="/admin/dashboard" replace />} />
-            <Route path="dashboard" element={<AdminDashboardPage />} />
-            <Route path="job-approvals" element={<JobApprovalPage />} />
-            <Route path="advertisements" element={<AdminAdvertisementPage />} />
-            <Route path="jobs" element={<JobsPage />} />
-            <Route path="users" element={<UserManagementPage />} />
-            <Route path="employers" element={<EmployerManagementPage />} />
-            <Route path="workers" element={<WorkerManagementPage />} />
-            <Route path="categories" element={<CategorySkillManagementPage />} />
-            <Route path="reports" element={<ReportsPage />} />
-            <Route path="settings" element={<SettingsPage />} />
-            <Route path="support" element={<SupportManagementPage />} />
-            <Route path="broadcast" element={<BroadcastPage />} />
-            <Route path="audit" element={<AuditLogsPage />} />
-            <Route path="audit-logs" element={<AuditLogsPage />} />
-          </Route>
+            {/* Admin Nested Routes */}
+            <Route path="/admin" element={<AdminLayout />}>
+              <Route index element={<Navigate to="/admin/dashboard" replace />} />
+              <Route path="dashboard" element={<AdminDashboardPage />} />
+              <Route path="job-approvals" element={<JobApprovalPage />} />
+              <Route path="advertisements" element={<AdminAdvertisementPage />} />
+              <Route path="jobs" element={<JobsPage />} />
+              <Route path="users" element={<UserManagementPage />} />
+              <Route path="employers" element={<EmployerManagementPage />} />
+              <Route path="workers" element={<WorkerManagementPage />} />
+              <Route path="categories" element={<CategorySkillManagementPage />} />
+              <Route path="reports" element={<ReportsPage />} />
+              <Route path="settings" element={<SettingsPage />} />
+              <Route path="support" element={<SupportManagementPage />} />
+              <Route path="broadcast" element={<BroadcastPage />} />
+              <Route path="audit" element={<AuditLogsPage />} />
+              <Route path="audit-logs" element={<AuditLogsPage />} />
+            </Route>
 
-          {/* Catch-all redirect */}
-          <Route path="*" element={<Navigate to="/admin/dashboard" replace />} />
-        </Routes>
+            {/* Catch-all redirect */}
+            <Route path="*" element={<Navigate to="/admin/dashboard" replace />} />
+          </Routes>
+        </ErrorBoundary>
       </AuthProvider>
     </ToastProvider>
   );
 };
 
 export default App;
+
