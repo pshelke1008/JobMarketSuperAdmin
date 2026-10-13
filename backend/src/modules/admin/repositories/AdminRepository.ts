@@ -471,26 +471,25 @@ export class AdminRepository {
     // Unified chronological activity stream construction
     const rawActivities: any[] = [];
 
-    // Map audit logs
+    // Map audit logs (excluding login, logout, and auth session activities)
     auditRes.rows.forEach(r => {
+      const actUpper = (r.action || '').toUpperCase();
+      if (actUpper.includes('LOGIN') || actUpper.includes('LOGOUT') || actUpper.includes('SESSION')) {
+        return; // Exclude login/logout/session auth events per requirement
+      }
+
       let title = r.action ? r.action.replace(/_/g, ' ') : 'System Action';
       let type = 'AUDIT';
-      if (r.action?.includes('LOGIN')) { 
-        type = 'AUTH'; 
-        title = r.action === 'LOGIN_SUCCESS' ? 'User Logged In' : r.action === 'LOGIN_BLOCKED' ? 'Login Attempt Blocked' : 'Login Attempt Failed'; 
-      } else if (r.action?.includes('LOGOUT')) { 
-        type = 'AUTH'; 
-        title = 'User Logged Out'; 
-      } else if (r.action?.includes('PASSWORD')) { 
+      if (actUpper.includes('PASSWORD')) { 
         type = 'SECURITY'; 
         title = 'Password Reset Processed'; 
-      } else if (r.action?.includes('STATUS')) { 
+      } else if (actUpper.includes('STATUS')) { 
         type = 'ADMIN_ACTION'; 
         title = `Account Status Changed to ${r.metadata?.status || 'Updated'}`; 
-      } else if (r.action?.includes('JOB')) { 
+      } else if (actUpper.includes('JOB')) { 
         type = 'JOB'; 
         title = r.action.replace(/_/g, ' '); 
-      } else if (r.action?.includes('REPORT')) {
+      } else if (actUpper.includes('REPORT')) {
         type = 'REPORT';
         title = 'Report Handled';
       }
@@ -506,22 +505,6 @@ export class AdminRepository {
         userAgent: r.user_agent,
         timestamp: r.created_at,
         status: r.action?.includes('FAILED') || r.action?.includes('BLOCKED') ? 'error' : 'success'
-      });
-    });
-
-    // Map sessions
-    sessionsRes.rows.forEach(s => {
-      rawActivities.push({
-        id: `session-${s.id}`,
-        type: 'AUTH',
-        action: 'SESSION_CREATED',
-        module: 'Session',
-        title: `Active Session on ${s.device_name || 'Web Browser'}`,
-        description: `IP: ${s.ip_address || 'Unknown'}${s.last_used_at ? ` • Last used: ${new Date(s.last_used_at).toLocaleDateString()}` : ''}`,
-        ipAddress: s.ip_address,
-        userAgent: s.user_agent,
-        timestamp: s.created_at,
-        status: s.revoked ? 'warning' : 'info'
       });
     });
 

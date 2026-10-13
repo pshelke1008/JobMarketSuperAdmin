@@ -81,15 +81,31 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
     activityCount: activities.length,
   };
 
+  // Non-auth activity count (excludes login, logout, and session activity)
+  const nonAuthActivities = useMemo(() => {
+    return activities.filter((act: any) => {
+      const actUpper = (act.action || '').toUpperCase();
+      const typeUpper = (act.type || '').toUpperCase();
+      const isAuthOrSession =
+        typeUpper === 'AUTH' ||
+        act.module === 'Session' ||
+        actUpper.includes('LOGIN') ||
+        actUpper.includes('LOGOUT') ||
+        actUpper.includes('SESSION');
+      return !isAuthOrSession;
+    });
+  }, [activities]);
+
   // Filtered activities
   const filteredActivities = useMemo(() => {
-    return activities.filter((act: any) => {
+    return nonAuthActivities.filter((act: any) => {
+      const actUpper = (act.action || '').toUpperCase();
       const matchesType =
         activityFilter === 'ALL' ||
-        (activityFilter === 'AUTH' && (act.type === 'AUTH' || act.module === 'Session')) ||
         (activityFilter === 'APPLICATION' && act.type === 'APPLICATION') ||
         (activityFilter === 'SAVED_JOB' && act.type === 'SAVED_JOB') ||
         (activityFilter === 'SUPPORT' && act.type === 'SUPPORT') ||
+        (activityFilter === 'SECURITY' && (act.type === 'SECURITY' || actUpper.includes('PASSWORD'))) ||
         (activityFilter === 'ADMIN' && (act.type === 'ADMIN_ACTION' || act.type === 'SECURITY'));
 
       const q = activitySearch.toLowerCase().trim();
@@ -102,7 +118,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
 
       return matchesType && matchesSearch;
     });
-  }, [activities, activityFilter, activitySearch]);
+  }, [nonAuthActivities, activityFilter, activitySearch]);
 
   // Filtered applications
   const filteredApplications = useMemo(() => {
@@ -304,7 +320,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
               id: 'activity',
               label: 'Activity',
               icon: <Activity size={15} />,
-              count: stats.activityCount ?? activities.length,
+              count: nonAuthActivities.length,
             },
             {
               id: 'applications',
@@ -895,10 +911,10 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                     <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                       {[
                         { id: 'ALL', label: 'All Activities' },
-                        { id: 'AUTH', label: 'Auth & Sessions' },
                         { id: 'APPLICATION', label: 'Applications' },
                         { id: 'SAVED_JOB', label: 'Saved Jobs' },
                         { id: 'SUPPORT', label: 'Support' },
+                        { id: 'SECURITY', label: 'Security' },
                         { id: 'ADMIN', label: 'Admin Actions' },
                       ].map((f) => (
                         <button
