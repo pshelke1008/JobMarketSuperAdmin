@@ -13,6 +13,7 @@ export const AdminLayout: React.FC = () => {
   const [collapsed, setCollapsed] = useState(false);
   const [pendingBannerCount, setPendingBannerCount] = useState<number>(0);
   const [pendingJobCount, setPendingJobCount] = useState<number>(0);
+  const [pendingReportCount, setPendingReportCount] = useState<number>(0);
   const [platformSettings, setPlatformSettings] = useState<{ logo_url?: string; platform_name?: string }>({});
 
   // Enforce ADMIN role check on mount and update
@@ -28,10 +29,11 @@ export const AdminLayout: React.FC = () => {
   // Fetch real-time pending moderation metrics for sidebar badge indicators
   const fetchPendingCounts = async () => {
     try {
-      const [adsRes, dashRes, settingsRes] = await Promise.all([
+      const [adsRes, dashRes, settingsRes, reportsRes] = await Promise.all([
         apiFetch('/api/v1/admin/advertisements/analytics').catch(() => null),
         apiFetch('/api/v1/admin/dashboard').catch(() => null),
         apiFetch('/api/v1/settings').catch(() => null),
+        apiFetch('/api/v1/admin/reports?status=PENDING&limit=1').catch(() => null),
       ]);
 
       if (adsRes && adsRes.ok) {
@@ -57,6 +59,11 @@ export const AdminLayout: React.FC = () => {
           });
         }
       }
+      if (reportsRes && reportsRes.ok) {
+        const json = await reportsRes.json();
+        const repCount = json.total ?? (json.data && json.data.total) ?? 0;
+        setPendingReportCount(repCount);
+      }
     } catch (err) {
       console.error('Failed to sync admin badge counts', err);
     }
@@ -69,6 +76,7 @@ export const AdminLayout: React.FC = () => {
     const handleUpdate = () => fetchPendingCounts();
     window.addEventListener('notifications-updated', handleUpdate);
     window.addEventListener('banner-count-updated', handleUpdate);
+    window.addEventListener('reports-count-updated', handleUpdate);
     window.addEventListener('settings-updated', handleUpdate);
 
     // Live background polling every 20s
@@ -81,6 +89,7 @@ export const AdminLayout: React.FC = () => {
     return () => {
       window.removeEventListener('notifications-updated', handleUpdate);
       window.removeEventListener('banner-count-updated', handleUpdate);
+      window.removeEventListener('reports-count-updated', handleUpdate);
       window.removeEventListener('settings-updated', handleUpdate);
       clearInterval(pollInterval);
     };
@@ -119,6 +128,7 @@ export const AdminLayout: React.FC = () => {
     if (path.includes('/dashboard')) return 'Dashboard';
     if (path.includes('/job-approvals')) return 'Job Approvals';
     if (path.includes('/advertisements')) return 'Advertisement Approval';
+    if (path.includes('/reports')) return 'Report Management';
     if (path.includes('/jobs')) return 'Platform Jobs';
     if (path.includes('/users')) return 'User Management';
     if (path.includes('/employers')) return 'Employer Directory';
@@ -163,6 +173,15 @@ export const AdminLayout: React.FC = () => {
           icon: (
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
               <rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/><path d="M12 11h.01"/>
+            </svg>
+          )
+        },
+        {
+          label: 'Report Management',
+          path: '/admin/reports',
+          icon: (
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/>
             </svg>
           )
         },
@@ -293,6 +312,7 @@ export const AdminLayout: React.FC = () => {
                 let badgeCount = 0;
                 if (item.path === '/admin/advertisements') badgeCount = pendingBannerCount;
                 if (item.path === '/admin/job-approvals') badgeCount = pendingJobCount;
+                if (item.path === '/admin/reports') badgeCount = pendingReportCount;
 
                 return (
                   <button

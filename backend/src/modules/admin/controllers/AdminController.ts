@@ -427,9 +427,10 @@ export class AdminController {
     try {
       const page = safeInt(req.query.page, 1);
       const limit = safeInt(req.query.limit, 10);
+      const status = typeof req.query.status === 'string' && req.query.status !== 'ALL' ? req.query.status : undefined;
 
-      const result = await AdminService.listReports({ page, limit });
-      res.status(200).json({ success: true, data: result });
+      const result = await AdminService.listReports({ page, limit, status });
+      res.status(200).json({ success: true, data: result.data, total: result.total, page: result.page, limit: result.limit });
     } catch (error) {
       next(error);
     }

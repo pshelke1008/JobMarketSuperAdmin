@@ -242,10 +242,21 @@ export class AdminApiService {
     const res = await apiFetch(`/api/v1/admin/reports${getQueryString(params)}`);
     const json = await res.json();
     if (!res.ok) throw new Error(json.message || 'Failed to fetch reports');
-    return json.data;
+    const reportsList = Array.isArray(json.data) ? json.data : (Array.isArray(json.data?.data) ? json.data.data : []);
+    const totalCount = typeof json.total === 'number' ? json.total : (typeof json.data?.total === 'number' ? json.data.total : reportsList.length);
+    return {
+      data: reportsList,
+      total: totalCount,
+      page: json.page || json.data?.page || 1,
+      limit: json.limit || json.data?.limit || 10,
+    };
   }
 
-  static async resolveReport(id: string, action: 'ignore' | 'delete_content' | 'suspend_user') {
+  static async listReports(params: any = {}) {
+    return this.getReports(params);
+  }
+
+  static async resolveReport(id: string, action: 'ignore' | 'delete_content' | 'suspend_user' | 'unpublish_content') {
     const res = await apiFetch(`/api/v1/admin/reports/${id}/resolve`, {
       method: 'PATCH',
       body: JSON.stringify({ action })

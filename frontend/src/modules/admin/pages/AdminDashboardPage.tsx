@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { AdminApiService } from '../services/adminApi';
 import { useToast } from '../../../hooks/useToast';
 import { LineChartWithNumbers } from '../components/LineChartWithNumbers';
@@ -11,13 +12,21 @@ export const AdminDashboardPage: React.FC = () => {
   const [lastUpdated, setLastUpdated] = useState<string>(() => new Date().toLocaleTimeString());
   const [userGrowthRange, setUserGrowthRange] = useState<'14d' | '30d' | 'monthly'>('14d');
   const [jobTrendsRange, setJobTrendsRange] = useState<'14d' | '30d' | 'monthly'>('14d');
+  const [pendingReportsCount, setPendingReportsCount] = useState<number>(0);
   const { showToast } = useToast();
+  const navigate = useNavigate();
 
   const fetchDashboard = useCallback(async (isSilent = false) => {
     if (isSilent) setRefreshing(true);
     try {
-      const result = await AdminApiService.getDashboard();
+      const [result, reportsRes] = await Promise.all([
+        AdminApiService.getDashboard(),
+        AdminApiService.getReports({ status: 'PENDING', limit: 1 }).catch(() => null)
+      ]);
       setData(result);
+      if (reportsRes && typeof reportsRes.total === 'number') {
+        setPendingReportsCount(reportsRes.total);
+      }
       setLastUpdated(new Date().toLocaleTimeString());
     } catch (err: any) {
       if (!isSilent) {
@@ -181,6 +190,7 @@ export const AdminDashboardPage: React.FC = () => {
     { label: 'Admins', value: stats.total_admins, increase: `${adminsPct}% of total`, color: '#64748B', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /></svg> },
     { label: 'Active Jobs', value: stats.approved_jobs, increase: `${stats.total_jobs > 0 ? Math.round((stats.approved_jobs / (stats.total_jobs || 1)) * 100) : 0}% active`, color: 'var(--success)', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="7" width="20" height="14" rx="2" ry="2" /><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16" /></svg> },
     { label: 'Pending Jobs', value: stats.pending_jobs, increase: stats.pending_jobs > 0 ? 'Requires Action' : 'All Reviewed', color: 'var(--warning)', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></svg> },
+    { label: 'Job Reports / Scams', value: pendingReportsCount, increase: pendingReportsCount > 0 ? `${pendingReportsCount} Needs Action` : 'All Reviewed', color: pendingReportsCount > 0 ? '#EF4444' : '#10B981', link: '/admin/reports', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" /><line x1="4" y1="22" x2="4" y2="15" /></svg> },
     { label: 'Rejected Jobs', value: stats.rejected_jobs, increase: `${stats.total_jobs > 0 ? Math.round((stats.rejected_jobs / (stats.total_jobs || 1)) * 100) : 0}% rejected`, color: 'var(--danger)', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><line x1="15" y1="9" x2="9" y2="15" /><line x1="9" y1="9" x2="15" y2="15" /></svg> },
     { label: 'Online Users', value: stats.online_users, increase: 'Active now', color: '#10B981', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2" /></svg> },
     { label: 'Today\'s Applications', value: stats.applications_today, increase: 'Today', color: '#F59E0B', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /></svg> },
@@ -245,8 +255,14 @@ export const AdminDashboardPage: React.FC = () => {
 
       {/* KPI Cards Grid */}
       <div className="admin-grid">
-        {widgetConfig.map((w, index) => (
-          <div className="stat-card-premium" key={index}>
+        {widgetConfig.map((w: any, index) => (
+          <div
+            className="stat-card-premium"
+            key={index}
+            onClick={w.link ? () => navigate(w.link) : undefined}
+            style={w.link ? { cursor: 'pointer' } : undefined}
+            title={w.link ? `Go to ${w.label}` : undefined}
+          >
             <div className="stat-card-header">
               <span className="stat-card-title">{w.label}</span>
               <div className="stat-card-icon-wrapper" style={{ background: `${w.color}15`, color: w.color }}>
@@ -262,6 +278,59 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
         ))}
       </div>
+
+      {/* Pending Reports Alert Banner */}
+      {pendingReportsCount > 0 && (
+        <div style={{
+          marginTop: '16px',
+          padding: '14px 18px',
+          background: 'linear-gradient(90deg, #FEF2F2 0%, #FFFFFF 100%)',
+          border: '1px solid #FECACA',
+          borderRadius: '8px',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '12px',
+          flexWrap: 'wrap'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div style={{ width: '38px', height: '38px', borderRadius: '50%', backgroundColor: '#FEE2E2', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#DC2626', flexShrink: 0 }}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/>
+              </svg>
+            </div>
+            <div>
+              <div style={{ fontSize: '13.5px', fontWeight: '800', color: '#991B1B' }}>
+                {pendingReportsCount} Job Listing {pendingReportsCount === 1 ? 'Report' : 'Reports'} Pending Review
+              </div>
+              <div style={{ fontSize: '12px', color: '#7F1D1D', marginTop: '2px' }}>
+                Job seekers have reported listings for suspected scam, advance fees, or fake employer credentials.
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/admin/reports')}
+            style={{
+              padding: '8px 16px',
+              backgroundColor: '#DC2626',
+              color: '#FFFFFF',
+              border: 'none',
+              borderRadius: '6px',
+              fontSize: '12.5px',
+              fontWeight: '700',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              boxShadow: '0 2px 6px rgba(220, 38, 38, 0.25)'
+            }}
+          >
+            Review Reports Now
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+        </div>
+      )}
 
       {/* Real-Time Line Graphs Section: User Growth & Job Posted vs Job Filled */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(460px, 1fr))', gap: '16px', marginTop: '16px' }}>

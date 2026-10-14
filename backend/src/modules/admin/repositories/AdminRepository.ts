@@ -846,28 +846,56 @@ export class AdminRepository {
   }
 
   // 7. User Reports
-  static async getReports(filters: { page: number; limit: number }): Promise<PaginatedResult<any>> {
-    const { page, limit } = filters;
+  static async getReports(filters: { page: number; limit: number; status?: string }): Promise<PaginatedResult<any>> {
+    const { page, limit, status } = filters;
     const safePage = isNaN(Number(page)) || Number(page) < 1 ? 1 : Math.floor(Number(page));
     const safeLimit = isNaN(Number(limit)) || Number(limit) < 1 ? 10 : Math.floor(Number(limit));
     const offset = (safePage - 1) * safeLimit;
 
-    const countQuery = 'SELECT COUNT(*) FROM reports;';
-    const countRes = await pool.query(countQuery);
+    const values: any[] = [];
+    let whereClause = '';
+    if (status && status !== 'ALL') {
+      values.push(status);
+      whereClause = `WHERE r.status = $${values.length}`;
+    }
+
+    const countQuery = `SELECT COUNT(*) FROM reports r ${whereClause};`;
+    const countRes = await pool.query(countQuery, values);
     const total = parseInt(countRes.rows[0].count, 10);
 
+    const dataValues = [...values, safeLimit, offset];
     const dataQuery = `
       SELECT r.*, 
              u1.name as reporter_name, u1.email as reporter_email,
-             u2.name as reported_user_name, u2.email as reported_user_email
+             u2.name as reported_user_name, u2.email as reported_user_email,
+             u2.phone as reported_user_phone, u2.role as reported_user_role,
+             u2.status as reported_user_status, u2.created_at as reported_user_created_at,
+             j.id as job_id, j.title as job_title, j.company as job_company, j.status as job_status,
+             j.industry as job_industry, j.location as job_location,
+             j.salary_min as job_salary_min, j.salary_max as job_salary_max,
+             j.job_type as job_job_type, j.work_mode as job_work_mode, j.openings as job_openings,
+             j.description as job_description, j.requirements as job_requirements,
+             j.responsibilities as job_responsibilities, j.skills as job_skills,
+             j.perks as job_perks, j.created_at as job_created_at,
+             j.min_experience as job_min_experience, j.max_experience as job_max_experience,
+             j.education_requirement as job_education_requirement,
+             j.midc_zone as job_midc_zone, j.shift_details as job_shift_details,
+             c.id as company_id, c.name as company_name, c.email as company_email,
+             c.phone as company_phone, c.website as company_website,
+             c.description as company_description, c.verified as company_verified,
+             c.city as company_city, c.state as company_state, c.address as company_address,
+             c.company_size as company_size, c.midc_zone as company_midc_zone
       FROM reports r
       LEFT JOIN users u1 ON r.reporter_id = u1.id
       LEFT JOIN users u2 ON r.reported_user_id = u2.id
+      LEFT JOIN jobs j ON (r.reported_content_type = 'JOB' AND r.reported_content_id = j.id::text)
+      LEFT JOIN companies c ON (j.employer_id = c.employer_id OR u2.id = c.employer_id)
+      ${whereClause}
       ORDER BY r.created_at DESC
-      LIMIT $1 OFFSET $2;
+      LIMIT $${values.length + 1} OFFSET $${values.length + 2};
     `;
 
-    const dataRes = await pool.query(dataQuery, [safeLimit, offset]);
+    const dataRes = await pool.query(dataQuery, dataValues);
 
     return {
       data: dataRes.rows,

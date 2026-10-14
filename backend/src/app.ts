@@ -8,6 +8,7 @@ import publicSettingsRoutes from './modules/admin/routes/publicSettingsRoutes';
 import authRoutes from './modules/auth/routes/authRoutes';
 import supportRouter, { adminSupportRouter } from './modules/support/routes/supportRoutes';
 import { adminAdvertisementRouter } from './modules/advertisements/routes/advertisementRoutes';
+import jobReportRoutes from './modules/jobs/routes/jobReportRoutes';
 import { errorHandler } from './middlewares/errorHandler';
 
 const app = express();
@@ -37,6 +38,10 @@ app.use('/api/v1', publicSettingsRoutes);
 
 // Admin Routes (auth + RBAC enforced inside adminRoutes)
 app.use('/api/v1/admin', adminRoutes);
+
+// Job Reporting Routes (Mobile candidate scam/fraud reporting)
+app.use('/api/v1/jobs', jobReportRoutes);
+app.use('/api/jobs', jobReportRoutes);
 
 // Support Management Routes
 app.use('/api/support', supportRouter);
