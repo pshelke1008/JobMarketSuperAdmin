@@ -2,7 +2,7 @@ import bcrypt from 'bcrypt';
 import { AdminRepository } from '../repositories/AdminRepository';
 import { UserRepository } from '../../auth/repositories/UserRepository';
 import { AuditRepository } from '../../auth/repositories/AuditRepository';
-import { BadRequestError, NotFoundError } from '../../../errors/AppError';
+import { BadRequestError, ConflictError, NotFoundError } from '../../../errors/AppError';
 import { pool } from '../../../config/database/pool';
 import { SupportRepository } from '../../support/repositories/SupportRepository';
 import { EmailService } from '../../auth/services/EmailService';
@@ -55,7 +55,7 @@ export class AdminService {
         // Invalidate Redis session cache
         try {
           const { CacheService } = await import('../../../utils/redisCache');
-          await CacheService.invalidatePattern(`session:*${userId}*`);
+          await CacheService.invalidatePattern('session:active:*');
           await CacheService.invalidatePattern('session:revoked_state:*');
         } catch (_) { /* Redis optional */ }
 
@@ -503,40 +503,95 @@ export class AdminService {
 
   // Reports
   static async listReports(filters: any) {
+    const allowedStatuses = ['PENDING', 'RESOLVED', 'IGNORED'];
+    if (filters.status && !allowedStatuses.includes(filters.status)) {
+      throw new BadRequestError('Invalid report status filter');
+    }
     return AdminRepository.getReports(filters);
   }
 
   static async resolveReport(reportId: string, resolutionAction: string, adminId: string, ip?: string, ua?: string) {
-    const validActions = ['ignore', 'delete_content', 'delete_job', 'suspend_user', 'unpublish_content', 'unpublish_job'];
+    const validActions = ['resolve', 'ignore', 'delete_content', 'delete_job', 'suspend_user', 'unpublish_content', 'unpublish_job'];
     if (!validActions.includes(resolutionAction)) {
       throw new BadRequestError('Invalid resolution action');
     }
 
-    const reportRes = await pool.query('SELECT * FROM reports WHERE id = $1;', [reportId]);
-    const report = reportRes.rows[0];
+    const report = await clientTransaction(async (client) => {
+      const reportRes = await client.query('SELECT * FROM reports WHERE id = $1 FOR UPDATE', [reportId]);
+      const currentReport = reportRes.rows[0];
+      if (!currentReport) {
+        throw new NotFoundError('Report not found');
+      }
+      if (currentReport.status !== 'PENDING') {
+        throw new ConflictError('This report has already been reviewed');
+      }
+      if (resolutionAction === 'suspend_user' && !currentReport.reported_user_id) {
+        throw new BadRequestError('This report does not include a reported user to suspend');
+      }
+      if (['delete_content', 'delete_job', 'unpublish_content', 'unpublish_job'].includes(resolutionAction) &&
+          currentReport.reported_content_type !== 'JOB') {
+        throw new BadRequestError('This action is only supported for job reports');
+      }
 
-    if (!report) {
-      throw new NotFoundError('Report not found');
-    }
-
-    if (resolutionAction === 'ignore') {
-      await AdminRepository.updateReportStatus(reportId, 'IGNORED', adminId);
-    } else {
-      await clientTransaction(async (client) => {
-        if (resolutionAction === 'suspend_user') {
-          // Suspend reported user
-          await client.query("UPDATE users SET status = 'INACTIVE' WHERE id = $1;", [report.reported_user_id]);
-        } else if (resolutionAction === 'delete_content' || resolutionAction === 'delete_job') {
-          if (report.reported_content_type === 'JOB') {
-            await client.query('DELETE FROM jobs WHERE id = $1;', [report.reported_content_id]);
-          }
-        } else if (resolutionAction === 'unpublish_content' || resolutionAction === 'unpublish_job') {
-          if (report.reported_content_type === 'JOB') {
-            await client.query("UPDATE jobs SET status = 'UNPUBLISHED' WHERE id = $1;", [report.reported_content_id]);
-          }
+      if (resolutionAction === 'suspend_user') {
+        const userRes = await client.query(
+          "UPDATE users SET status = 'BLOCKED', updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING id",
+          [currentReport.reported_user_id]
+        );
+        if (userRes.rows.length === 0) {
+          throw new NotFoundError('Reported user not found');
         }
-        await client.query("UPDATE reports SET status = 'RESOLVED', resolved_at = CURRENT_TIMESTAMP, resolved_by = $1 WHERE id = $2;", [adminId, reportId]);
-      });
+        await client.query(
+          'UPDATE sessions SET revoked = TRUE, revoked_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND revoked = FALSE',
+          [currentReport.reported_user_id]
+        );
+      } else if (resolutionAction === 'delete_content' || resolutionAction === 'delete_job') {
+        await client.query('DELETE FROM jobs WHERE id::text = $1', [currentReport.reported_content_id]);
+      } else if (resolutionAction === 'unpublish_content' || resolutionAction === 'unpublish_job') {
+        await client.query(
+          "UPDATE jobs SET status = 'UNPUBLISHED' WHERE id::text = $1",
+          [currentReport.reported_content_id]
+        );
+      }
+
+      const status = resolutionAction === 'ignore' ? 'IGNORED' : 'RESOLVED';
+      await client.query(
+        'UPDATE reports SET status = $1, resolved_at = CURRENT_TIMESTAMP, resolved_by = $2 WHERE id = $3',
+        [status, adminId, reportId]
+      );
+      return currentReport;
+    });
+
+    if (resolutionAction === 'suspend_user') {
+      const userId = report.reported_user_id;
+      const { CacheService } = await import('../../../utils/redisCache');
+      await CacheService.invalidate(`user:profile:${userId}`);
+      try {
+        await CacheService.invalidatePattern('session:active:*');
+        await CacheService.invalidatePattern('session:revoked_state:*');
+      } catch (error) {
+        logger.warn(`Failed to invalidate session cache for user ${userId}:`, error);
+      }
+      try {
+        await pool.query(
+          `INSERT INTO notifications (user_id, title, message, type, read, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+          [
+            userId,
+            'Account Suspended',
+            'Your account has been suspended following a report review. Please contact support@jobmarket.com if you believe this is an error.',
+            'SYSTEM'
+          ]
+        );
+      } catch (error) {
+        logger.warn(`Failed to notify suspended user ${userId}:`, error);
+      }
+    } else if (['delete_content', 'delete_job', 'unpublish_content', 'unpublish_job'].includes(resolutionAction)) {
+      const { CacheService } = await import('../../../utils/redisCache');
+      await CacheService.invalidatePattern('cache:jobs:*');
+      await CacheService.invalidatePattern('cache:job:*');
+      await CacheService.invalidatePattern('search:jobs:*');
+      await CacheService.invalidate('cache:admin:stats');
     }
 
     await AuditRepository.logAction('REPORT_RESOLVED', adminId, 'Admin', ip, ua, { reportId, action: resolutionAction });

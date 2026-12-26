@@ -139,7 +139,7 @@ export const ResumePreviewModal: React.FC<ResumePreviewModalProps> = ({ resume, 
       }
     };
 
-    if (resume.url) {
+    if (resume.url && !userId) {
       processUrl(resume.url);
       return;
     }

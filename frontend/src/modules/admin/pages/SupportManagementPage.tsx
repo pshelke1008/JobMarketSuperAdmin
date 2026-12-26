@@ -21,6 +21,10 @@ interface SupportTicket {
   created_at: string;
   updated_at: string;
   last_reply_at: string;
+  last_message_at?: string;
+  last_message?: string;
+  last_message_sender_name?: string;
+  last_message_sender_role?: string;
   device: string | null;
   browser: string | null;
 }
@@ -36,6 +40,90 @@ interface SupportMessage {
   sender_name?: string;
   sender_role?: string;
 }
+
+const getAttachmentName = (attachment: string): string => {
+  if (attachment.startsWith('data:')) {
+    const mimeType = attachment.match(/^data:([^;,]+)/)?.[1];
+    return mimeType?.startsWith('image/') ? 'Attached image' : `Attached ${mimeType?.split('/')[1] || 'file'}`;
+  }
+  try {
+    const name = decodeURIComponent(new URL(attachment).pathname.split('/').pop() || '');
+    return name || 'Open attachment';
+  } catch {
+    return 'Open attachment';
+  }
+};
+
+const isImageAttachment = (attachment: string): boolean => {
+  if (attachment.startsWith('data:image/')) return true;
+  try {
+    return /\.(avif|gif|jpe?g|png|svg|webp)$/i.test(new URL(attachment).pathname);
+  } catch {
+    return false;
+  }
+};
+
+const SupportAttachment: React.FC<{
+  attachment: string;
+  onPreview: (attachment: string) => void;
+}> = ({ attachment, onPreview }) => {
+  const image = isImageAttachment(attachment);
+  const name = getAttachmentName(attachment);
+
+  return (
+    <div style={{ marginTop: '8px' }}>
+      {image ? (
+        <>
+          <button
+            type="button"
+            onClick={() => onPreview(attachment)}
+            aria-label={`Preview ${name}`}
+            style={{ padding: 0, border: 0, background: 'none', cursor: 'zoom-in' }}
+          >
+            <img
+              src={attachment}
+              alt={name}
+              style={{
+                maxWidth: '100%',
+                maxHeight: '220px',
+                borderRadius: '8px',
+                border: '1px solid var(--border)',
+                objectFit: 'cover',
+                display: 'block'
+              }}
+            />
+          </button>
+        </>
+      ) : (
+        <div style={{ padding: '10px', borderRadius: '6px', border: '1px solid var(--border)' }}>
+          <span style={{ display: 'block', marginBottom: '6px', fontSize: '12px' }}>{name}</span>
+          <a href={attachment} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--primary)', fontSize: '12px', fontWeight: 600 }}>
+            Open attachment
+          </a>
+        </div>
+      )}
+      {image && (
+        <div style={{ marginTop: '6px' }}>
+          <button
+            type="button"
+            onClick={() => onPreview(attachment)}
+            style={{
+              background: 'none',
+              border: 'none',
+              padding: 0,
+              color: 'var(--primary)',
+              cursor: 'pointer',
+              fontWeight: '600',
+              fontSize: '11.5px'
+            }}
+          >
+            Open image preview
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const SupportManagementPage: React.FC = () => {
   const { showToast } = useToast();
@@ -61,6 +149,7 @@ export const SupportManagementPage: React.FC = () => {
   const [categoryFilter, setCategoryFilter] = useState('');
   const [assigneeFilter, setAssigneeFilter] = useState('');
   const [searchText, setSearchText] = useState('');
+  const [activeSearch, setActiveSearch] = useState('');
 
   // Analytics Stats state
   const [analytics, setAnalytics] = useState<any>(null);
@@ -93,7 +182,8 @@ export const SupportManagementPage: React.FC = () => {
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setPage(1);
-    fetchTickets(1, true);
+    setActiveSearch(searchText);
+    fetchTickets(1, true, false, false, searchText);
   };
 
   useEffect(() => {
@@ -105,27 +195,34 @@ export const SupportManagementPage: React.FC = () => {
   const [loadingMore, setLoadingMore] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
-  const fetchTickets = async (pageNum = 1, isInitial = false) => {
-    if (pageNum === 1 || isInitial) {
+  const fetchTickets = async (
+    pageNum = 1,
+    isInitial = false,
+    refreshLoadedPages = false,
+    quiet = false,
+    searchTerm = activeSearch
+  ) => {
+    if ((pageNum === 1 || isInitial) && !quiet) {
       setLoading(true);
-    } else {
+    } else if (!refreshLoadedPages) {
       setLoadingMore(true);
     }
     try {
-      const offset = (pageNum - 1) * limit;
-      let queryStr = `limit=${limit}&offset=${offset}`;
+      const offset = refreshLoadedPages ? 0 : (pageNum - 1) * limit;
+      const requestLimit = refreshLoadedPages ? pageNum * limit : limit;
+      let queryStr = `limit=${requestLimit}&offset=${offset}`;
       if (statusFilter) queryStr += `&status=${statusFilter}`;
       if (priorityFilter) queryStr += `&priority=${priorityFilter}`;
       if (categoryFilter) queryStr += `&category=${categoryFilter}`;
       if (assigneeFilter) queryStr += `&assignedAdmin=${assigneeFilter}`;
-      if (searchText) queryStr += `&search=${encodeURIComponent(searchText)}`;
+      if (searchTerm) queryStr += `&search=${encodeURIComponent(searchTerm)}`;
 
       const res = await apiFetch(`/api/admin/support?${queryStr}`);
       const data = await res.json();
       if (data.success) {
         const fetchedItems = Array.isArray(data.data) ? data.data : (Array.isArray(data.data?.tickets) ? data.data.tickets : []);
         const total = typeof data.total === 'number' ? data.total : (typeof data.data?.total === 'number' ? data.data.total : fetchedItems.length);
-        if (pageNum === 1 || isInitial) {
+        if (pageNum === 1 || isInitial || refreshLoadedPages) {
           setTickets(fetchedItems);
         } else {
           setTickets(prev => [...prev, ...fetchedItems]);
@@ -134,12 +231,26 @@ export const SupportManagementPage: React.FC = () => {
         setHasMore((pageNum * limit) < total);
       }
     } catch (err) {
-      showToast('Failed to load support tickets list', 'error');
+      if (quiet) {
+        console.warn('Failed to refresh support ticket queue:', err);
+      } else {
+        showToast('Failed to load support tickets list', 'error');
+      }
     } finally {
-      setLoading(false);
-      setLoadingMore(false);
+      if (!quiet) setLoading(false);
+      if (!refreshLoadedPages) setLoadingMore(false);
     }
   };
+
+  // Keep the queue current when a new chat message arrives without interrupting active work.
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchTickets(page, true, true, true);
+      }
+    }, 15000);
+    return () => clearInterval(interval);
+  }, [statusFilter, priorityFilter, categoryFilter, assigneeFilter, activeSearch, page]);
 
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
@@ -198,6 +309,7 @@ export const SupportManagementPage: React.FC = () => {
         const data = await res.json();
         if (data.success && data.data.messages) {
           setMessages(data.data.messages);
+          setSelectedTicket(data.data.ticket);
         }
       } catch (err) {
         // silent polling catch
@@ -276,7 +388,7 @@ export const SupportManagementPage: React.FC = () => {
           setSelectedTicket(detailsData.data.ticket);
         }
         
-        fetchTickets(); // Refresh list queue
+        fetchTickets(page, true, true); // Refresh the loaded queue without dropping its current range.
         fetchAnalytics(); // Refresh analytics counts
       } else {
         showToast(data.error || 'Failed to send reply', 'error');
@@ -299,7 +411,7 @@ export const SupportManagementPage: React.FC = () => {
       if (data.success) {
         showToast('Ticket assigned successfully', 'success');
         setSelectedTicket(data.data);
-        fetchTickets();
+        fetchTickets(page, true, true);
       }
     } catch (err) {
       showToast('Failed to assign ticket', 'error');
@@ -317,7 +429,7 @@ export const SupportManagementPage: React.FC = () => {
       if (data.success) {
         showToast('Status updated successfully', 'success');
         setSelectedTicket(data.data);
-        fetchTickets();
+        fetchTickets(page, true, true);
         fetchAnalytics();
       }
     } catch (err) {
@@ -336,7 +448,7 @@ export const SupportManagementPage: React.FC = () => {
       if (data.success) {
         showToast('Priority updated successfully', 'success');
         setSelectedTicket(data.data);
-        fetchTickets();
+        fetchTickets(page, true, true);
       }
     } catch (err) {
       showToast('Failed to update priority', 'error');
@@ -357,7 +469,7 @@ export const SupportManagementPage: React.FC = () => {
         showToast('Ticket deleted successfully', 'success');
         setSelectedTicket(null);
         setDeleteTicketModal({ isOpen: false, ticketId: '', ticketNumber: '' });
-        fetchTickets();
+        fetchTickets(page, true, true);
         fetchAnalytics();
       }
     } catch (err) {
@@ -555,6 +667,10 @@ export const SupportManagementPage: React.FC = () => {
               >
                 {tickets.map(t => {
                   const isSelected = selectedTicket?.id === t.id;
+                  const latestSender = t.last_message_sender_role?.toLowerCase() === 'admin'
+                    ? 'Support team'
+                    : (t.last_message_sender_name || t.full_name);
+                  const latestMessage = t.last_message || t.description || 'No messages yet';
                   return (
                     <div
                       key={t.id}
@@ -571,8 +687,11 @@ export const SupportManagementPage: React.FC = () => {
                         gap: '8px'
                       }}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span style={{ fontWeight: '700', fontSize: '15px', color: 'var(--text-primary)' }}>{t.ticket_number}</span>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                        <div style={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: '8px', minWidth: 0 }}>
+                          <span style={{ fontWeight: '700', fontSize: '15px', color: 'var(--text-primary)' }}>{t.subject}</span>
+                          <span style={{ fontSize: '12px', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>{t.ticket_number}</span>
+                        </div>
                         <div style={{ display: 'flex', gap: '6px' }}>
                           <span className={`status-badge status-${t.status}`} style={{ fontSize: '10px', padding: '3px 8px', borderRadius: '4px', textTransform: 'capitalize' }}>
                             {t.status.replace(/_/g, ' ')}
@@ -591,11 +710,28 @@ export const SupportManagementPage: React.FC = () => {
                         </div>
                       </div>
                       
-                      <h4 style={{ margin: 0, fontSize: '14px', color: 'var(--text-primary)', fontWeight: '600' }}>{t.subject}</h4>
+                      <p
+                        title={`${latestSender}: ${latestMessage}`}
+                        style={{
+                          margin: 0,
+                          fontSize: '13px',
+                          color: 'var(--text-primary)',
+                          lineHeight: 1.4,
+                          overflow: 'hidden',
+                          display: '-webkit-box',
+                          WebkitBoxOrient: 'vertical',
+                          WebkitLineClamp: 2,
+                          wordBreak: 'break-word'
+                        }}
+                      >
+                        <strong>{latestSender}:</strong> {latestMessage}
+                      </p>
                       
                       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-tertiary)' }}>
                         <span>{t.full_name} &bull; {t.category}</span>
-                        <span>{new Date(t.last_reply_at).toLocaleDateString()}</span>
+                        <span title="Sorted by most recent chat activity">
+                          Last message: {new Date(t.last_message_at || t.last_reply_at || t.created_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}
+                        </span>
                       </div>
                     </div>
                   );
@@ -738,48 +874,7 @@ export const SupportManagementPage: React.FC = () => {
                   <p style={{ margin: 0, color: 'var(--text-primary)', whiteSpace: 'pre-wrap', lineHeight: 1.4 }}>{selectedTicket.description}</p>
                   
                   {selectedTicket.attachment && (
-                    <div style={{ marginTop: '10px' }}>
-                      <img
-                        src={selectedTicket.attachment}
-                        alt="Ticket attachment"
-                        style={{
-                          maxWidth: '100%',
-                          maxHeight: '240px',
-                          borderRadius: '8px',
-                          border: '1px solid var(--border)',
-                          objectFit: 'cover',
-                          display: 'block',
-                          cursor: 'zoom-in'
-                        }}
-                        onClick={() => setPreviewImage(selectedTicket.attachment!)}
-                      />
-                      <div style={{ marginTop: '6px' }}>
-                        <button
-                          type="button"
-                          onClick={() => setPreviewImage(selectedTicket.attachment!)}
-                          style={{
-                            background: 'none',
-                            border: 'none',
-                            padding: 0,
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            color: 'var(--primary)',
-                            cursor: 'pointer',
-                            fontWeight: '600',
-                            fontSize: '11.5px'
-                          }}
-                        >
-                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                            <circle cx="11" cy="11" r="8"/>
-                            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
-                            <line x1="11" y1="8" x2="11" y2="14"/>
-                            <line x1="8" y1="11" x2="14" y2="11"/>
-                          </svg>
-                          Open in full preview window
-                        </button>
-                      </div>
-                    </div>
+                    <SupportAttachment attachment={selectedTicket.attachment} onPreview={setPreviewImage} />
                   )}
                 </div>
 
@@ -825,49 +920,7 @@ export const SupportManagementPage: React.FC = () => {
                         }}>
                           <p style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{m.message}</p>
                           {m.attachment && (
-                            <div style={{ marginTop: '8px' }}>
-                              <img
-                                src={m.attachment}
-                                alt="Message attachment"
-                                style={{
-                                  maxWidth: '100%',
-                                  maxHeight: '220px',
-                                  borderRadius: '8px',
-                                  border: isMe ? '1px solid rgba(255,255,255,0.3)' : '1px solid var(--border)',
-                                  objectFit: 'cover',
-                                  display: 'block',
-                                  cursor: 'zoom-in'
-                                }}
-                                onClick={() => setPreviewImage(m.attachment!)}
-                              />
-                              <div style={{ marginTop: '6px' }}>
-                                <button
-                                  type="button"
-                                  onClick={() => setPreviewImage(m.attachment!)}
-                                  style={{
-                                    background: 'none',
-                                    border: 'none',
-                                    padding: 0,
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '4px',
-                                    color: isMe ? '#ffffff' : 'var(--primary)',
-                                    cursor: 'pointer',
-                                    fontWeight: '600',
-                                    fontSize: '11.5px',
-                                    opacity: isMe ? 0.95 : 1
-                                  }}
-                                >
-                                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                                    <circle cx="11" cy="11" r="8"/>
-                                    <line x1="21" y1="21" x2="16.65" y2="16.65"/>
-                                    <line x1="11" y1="8" x2="11" y2="14"/>
-                                    <line x1="8" y1="11" x2="14" y2="11"/>
-                                  </svg>
-                                  Open in full preview window
-                                </button>
-                              </div>
-                            </div>
+                            <SupportAttachment attachment={m.attachment} onPreview={setPreviewImage} />
                           )}
                         </div>
                         

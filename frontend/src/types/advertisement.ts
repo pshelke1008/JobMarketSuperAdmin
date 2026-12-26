@@ -22,6 +22,7 @@ export type AdvertisementStatus =
   | 'APPROVED'
   | 'REJECTED'
   | 'PUBLISHED'
+  | 'UNPUBLISHED'
   | 'EXPIRED';
 
 export type ApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED';

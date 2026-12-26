@@ -9,6 +9,9 @@ export class AdvertisementController {
    */
   public static async getPublicAdvertisements(req: Request, res: Response, next: NextFunction) {
     try {
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.set('Pragma', 'no-cache');
+      res.set('Expires', '0');
       const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 10;
       const ads = await AdvertisementService.getPublicAdvertisements(limit);
       res.json({

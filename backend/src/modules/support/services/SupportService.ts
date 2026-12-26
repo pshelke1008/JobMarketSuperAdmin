@@ -117,12 +117,21 @@ export class SupportService {
       throw new ForbiddenError('You do not have access to view this ticket');
     }
 
-    const messages = await SupportRepository.findMessagesByTicketId(id);
+    const [messages, ticketAttachment] = await Promise.all([
+      SupportRepository.findMessagesByTicketId(id),
+      ticket.attachment ? S3Util.getSignedDownloadUrl(ticket.attachment) : Promise.resolve(ticket.attachment)
+    ]);
     
     // Mark messages as read/seen
     await SupportRepository.markMessagesAsSeen(id, userId);
 
-    return { ticket, messages };
+    const ticketWithSignedAttachment = { ...ticket, attachment: ticketAttachment };
+    const messagesWithSignedAttachments = await Promise.all(messages.map(async message => ({
+      ...message,
+      attachment: message.attachment ? await S3Util.getSignedDownloadUrl(message.attachment) : null
+    })));
+
+    return { ticket: ticketWithSignedAttachment, messages: messagesWithSignedAttachments };
   }
 
   static async addMessage(

@@ -10,26 +10,10 @@ interface RefreshResponse {
 let activeRefreshPromise: Promise<string | null> | null = null;
 
 export const getApiBaseUrl = (): string => {
-  if (import.meta.env.VITE_API_URL) {
+  if (typeof import.meta.env.VITE_API_URL === 'string' && import.meta.env.VITE_API_URL.trim() !== '') {
     return import.meta.env.VITE_API_URL.replace(/\/$/, '');
   }
-  if (typeof window !== 'undefined' && window.location.hostname) {
-    const host = window.location.hostname;
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host.startsWith('192.168.') ||
-      host.startsWith('10.') ||
-      host.startsWith('172.') ||
-      window.location.port === '5173' ||
-      window.location.port === '5174' ||
-      window.location.port === '3000' ||
-      window.location.port === '5000'
-    ) {
-      return '';
-    }
-    return 'https://jobmarket-8c0p.onrender.com';
-  }
+  // On CloudFront or any deployed domain, relative calls /api/* route through CloudFront to ALB
   return '';
 };
 

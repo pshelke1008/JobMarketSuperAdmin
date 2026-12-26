@@ -8,6 +8,8 @@ export interface BannerPreviewAdData {
   button_text?: string | null;
   company_name?: string | null;
   employer_name?: string | null;
+  status?: string | null;
+  end_date?: string | null;
 }
 
 interface BannerPreviewThumbnailProps {
@@ -43,6 +45,8 @@ export const BannerPreviewThumbnail: React.FC<BannerPreviewThumbnailProps> = ({
   const titleText = ad.title || 'Untitled Banner';
   const descText = ad.description || (ad.company_name ? `${ad.company_name} hiring drive` : 'Industrial job opening & spot interview');
   const btnText = ad.button_text || 'Apply Now';
+  const endDate = ad.end_date ? Date.parse(ad.end_date) : Number.NaN;
+  const isExpired = ad.status === 'EXPIRED' || (Number.isFinite(endDate) && endDate <= Date.now());
 
   // Determine if this is a compact thumbnail or a larger preview
   const numHeight = typeof height === 'number' ? height : parseInt(String(height), 10) || 70;
@@ -82,7 +86,8 @@ export const BannerPreviewThumbnail: React.FC<BannerPreviewThumbnailProps> = ({
           width: '100%',
           height: '100%',
           objectFit: 'cover',
-          display: 'block'
+          display: 'block',
+          filter: isExpired ? 'grayscale(0.5)' : 'none'
         }}
       />
 
@@ -211,6 +216,34 @@ export const BannerPreviewThumbnail: React.FC<BannerPreviewThumbnailProps> = ({
           </div>
         </div>
       </div>
+
+      {isExpired && (
+        <div
+          aria-label="Expired banner"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 3,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            background: 'rgba(226, 232, 240, 0.42)',
+            pointerEvents: 'none'
+          }}
+        >
+          <span style={{
+            padding: '4px 10px',
+            borderRadius: '999px',
+            background: '#475569',
+            color: '#ffffff',
+            fontSize: isCompact ? '8px' : '11px',
+            fontWeight: 800,
+            letterSpacing: '0.5px'
+          }}>
+            EXPIRED
+          </span>
+        </div>
+      )}
     </div>
   );
 };

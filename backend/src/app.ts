@@ -20,8 +20,8 @@ app.use(cors({ origin: (origin, cb) => cb(null, true), credentials: true }));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 
-// Health Check
-app.get(['/health', '/api/v1/admin/health'], (req, res) => {
+// Health Check (supports root, ELB target groups, and admin paths)
+app.get(['/health', '/api/health', '/api/v1/health', '/api/v1/admin/health'], (req, res) => {
   res.status(200).json({
     status: 'UP',
     service: 'superadmin-backend',

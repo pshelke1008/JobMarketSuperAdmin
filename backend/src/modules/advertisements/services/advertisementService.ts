@@ -16,6 +16,13 @@ const REDIS_CACHE_KEY = 'homepage:advertisements';
 const CACHE_TTL_SECONDS = 600; // 10 minutes
 
 export class AdvertisementService {
+  private static async expireEndedAdvertisements(): Promise<void> {
+    const expiredCount = await AdvertisementRepository.expireEndedAdvertisements();
+    if (expiredCount > 0) {
+      await this.invalidateCache();
+    }
+  }
+
   /**
    * Clear Homepage Advertisement Cache and Analytics Cache from Redis
    */
@@ -35,6 +42,7 @@ export class AdvertisementService {
    * Get Active Advertisements for Homepage Carousel (Direct PostgreSQL with Redis Sync)
    */
   public static async getPublicAdvertisements(limit: number = 10): Promise<Advertisement[]> {
+    await this.expireEndedAdvertisements();
     const ads = await AdvertisementRepository.findPublicActive(limit);
 
     try {
@@ -82,6 +90,7 @@ export class AdvertisementService {
    * Fetch Employer's Advertisements
    */
   public static async getEmployerAdvertisements(employerId: string): Promise<Advertisement[]> {
+    await this.expireEndedAdvertisements();
     return AdvertisementRepository.findByOwner(employerId);
   }
 
@@ -124,7 +133,7 @@ export class AdvertisementService {
     }
 
     // Resubmitting resets status to RESUBMITTED
-    const isResubmit = existing.status === 'REJECTED' || existing.status === 'UNPUBLISHED' || existing.status === 'DRAFT' || existing.status === 'PENDING_APPROVAL' || existing.status === 'RESUBMITTED';
+    const isResubmit = existing.status === 'REJECTED' || existing.status === 'UNPUBLISHED' || existing.status === 'EXPIRED' || existing.status === 'DRAFT' || existing.status === 'PENDING_APPROVAL' || existing.status === 'RESUBMITTED';
     const updatedStatus: any = isResubmit ? 'RESUBMITTED' : (payload.status || 'RESUBMITTED');
 
     const updated = await AdvertisementRepository.update(adId, {
@@ -182,6 +191,7 @@ export class AdvertisementService {
    * Admin Gets All Advertisements
    */
   public static async getAllAdminAdvertisements(statusFilter?: string): Promise<Advertisement[]> {
+    await this.expireEndedAdvertisements();
     return AdvertisementRepository.findAllAdmin(statusFilter);
   }
 

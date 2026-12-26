@@ -226,6 +226,20 @@ export class AuthController {
         targetUserId = req.query.userId as string;
       }
 
+      if (currentUserRole === 'employer' && targetUserId !== currentUserId) {
+        const applicationAccess = await pool.query(
+          `SELECT 1
+           FROM job_applications ja
+           JOIN jobs j ON j.id = ja.job_id
+           WHERE ja.user_id = $1 AND j.employer_id = $2
+           LIMIT 1`,
+          [targetUserId, currentUserId]
+        );
+        if (applicationAccess.rows.length === 0) {
+          return res.status(403).json({ error: 'You are not authorized to view this resume' });
+        }
+      }
+
       const user = await UserRepository.findById(targetUserId);
       if (!user || !user.resume) {
         return res.status(404).json({ error: 'Resume not found' });
@@ -247,7 +261,12 @@ export class AuthController {
         return res.status(404).json({ error: 'Resume file URL not found' });
       }
 
-      res.status(200).json({ success: true, url: resumeUrl, resume: resumeObj });
+      const signedResumeUrl = await S3Util.getSignedDownloadUrl(resumeUrl);
+      res.status(200).json({
+        success: true,
+        url: signedResumeUrl,
+        resume: { ...resumeObj, url: signedResumeUrl }
+      });
     } catch (error) {
       next(error);
     }

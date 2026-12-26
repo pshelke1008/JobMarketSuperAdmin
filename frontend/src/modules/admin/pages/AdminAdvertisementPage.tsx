@@ -298,12 +298,16 @@ export const AdminAdvertisementPage: React.FC = () => {
 
   const isAdLive = (ad: Advertisement) => {
     const isLiveStatus = (ad.status === 'APPROVED' || ad.status === 'PUBLISHED') && ad.is_active === true;
-    const notExpired = !ad.end_date || new Date(ad.end_date).getTime() >= new Date().getTime();
+    const notExpired = !ad.end_date || new Date(ad.end_date).getTime() > Date.now();
     return isLiveStatus && notExpired;
   };
 
   const isAdPending = (ad: Advertisement) => {
     return ad.status === 'PENDING_APPROVAL' || ad.status === 'SUBMITTED' || ad.status === 'RESUBMITTED';
+  };
+
+  const isAdExpired = (ad: Advertisement) => {
+    return ad.status === 'EXPIRED' || Boolean(ad.end_date && new Date(ad.end_date).getTime() <= Date.now());
   };
 
   const isAdUnpublished = (ad: Advertisement) => {
@@ -313,8 +317,7 @@ export const AdminAdvertisementPage: React.FC = () => {
 
   const isAdPast = (ad: Advertisement) => {
     if (isAdPending(ad) || isAdLive(ad)) return false;
-    const isExpired = ad.status === 'EXPIRED' || (ad.end_date && new Date(ad.end_date).getTime() < new Date().getTime());
-    return isExpired || ad.status === 'REJECTED';
+    return isAdExpired(ad) || ad.status === 'REJECTED';
   };
 
   const countPending = advertisements.filter((ad) => isAdPending(ad)).length;
@@ -346,7 +349,7 @@ export const AdminAdvertisementPage: React.FC = () => {
     if (ad && isAdUnpublished(ad)) {
       return <span style={{ background: '#fef3c7', color: '#b45309', border: '1px solid #fde68a', padding: '4px 10px', borderRadius: '999px', fontSize: '12px', fontWeight: 'bold' }}>Unpublished</span>;
     }
-    if (ad && ad.end_date && new Date(ad.end_date).getTime() < new Date().getTime()) {
+    if (ad && isAdExpired(ad)) {
       return <span style={{ background: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca', padding: '4px 10px', borderRadius: '999px', fontSize: '12px', fontWeight: 'bold' }}>Expired</span>;
     }
     switch (status) {
@@ -538,8 +541,17 @@ export const AdminAdvertisementPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {displayedAds.map((ad) => (
-                    <tr key={ad.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                  {displayedAds.map((ad) => {
+                    const expired = isAdExpired(ad);
+                    return (
+                      <tr
+                        key={ad.id}
+                        style={{
+                          borderBottom: '1px solid #f1f5f9',
+                          opacity: expired ? 0.78 : 1,
+                          filter: expired ? 'grayscale(0.4)' : 'none'
+                        }}
+                      >
                       {/* Banner Complete Thumbnail Preview */}
                       <td style={{ padding: '14px 16px' }}>
                         <BannerPreviewThumbnail
@@ -654,8 +666,9 @@ export const AdminAdvertisementPage: React.FC = () => {
                           )}
                         </div>
                       </td>
-                    </tr>
-                  ))}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -688,7 +701,14 @@ export const AdminAdvertisementPage: React.FC = () => {
                   (e.currentTarget as HTMLImageElement).src =
                     'https://images.unsplash.com/photo-1581091226825-a6a2a5aee158?auto=format&fit=crop&w=800&q=80';
                 }}
-                style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }}
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'cover',
+                  filter: isAdExpired(previewAd) ? 'grayscale(0.5)' : 'none'
+                }}
               />
               {/* Dark Gradient Overlay */}
               <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(to right, rgba(15, 23, 42, 0.92) 0%, rgba(15, 23, 42, 0.6) 65%, transparent 100%)', zIndex: 2 }} />
@@ -714,6 +734,30 @@ export const AdminAdvertisementPage: React.FC = () => {
                   </svg>
                 </button>
               </div>
+              {isAdExpired(previewAd) && (
+                <div style={{
+                  position: 'absolute',
+                  inset: 0,
+                  zIndex: 4,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  background: 'rgba(226, 232, 240, 0.42)',
+                  pointerEvents: 'none'
+                }}>
+                  <span style={{
+                    padding: '8px 18px',
+                    borderRadius: '999px',
+                    background: '#475569',
+                    color: '#ffffff',
+                    fontSize: '14px',
+                    fontWeight: 800,
+                    letterSpacing: '0.5px'
+                  }}>
+                    EXPIRED
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Details Table */}

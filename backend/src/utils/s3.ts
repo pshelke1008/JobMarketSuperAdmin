@@ -225,14 +225,37 @@ export class S3Util {
   static async getSignedDownloadUrl(keyOrUrl: string, expiresInSeconds: number = 900): Promise<string> {
     try {
       if (!keyOrUrl) return '';
-      // If it's already a signed URL or not an S3 file, return as is
-      if (keyOrUrl.includes('X-Amz-Signature') || keyOrUrl.startsWith('http://') || keyOrUrl.startsWith('https://res.cloudinary.com')) {
+      if (
+        keyOrUrl.startsWith('data:') ||
+        keyOrUrl.includes('X-Amz-Signature') ||
+        keyOrUrl.startsWith('https://res.cloudinary.com')
+      ) {
         return keyOrUrl;
       }
 
-      const client = this.getClient();
       const bucket = this.getBucket();
-      const key = this.extractKey(keyOrUrl);
+      let key = keyOrUrl;
+      if (keyOrUrl.startsWith('http://') || keyOrUrl.startsWith('https://')) {
+        const url = new URL(keyOrUrl);
+        const region = env.AWS_REGION || 'ap-south-1';
+        const bucketHosts = [
+          `${bucket}.s3.${region}.amazonaws.com`,
+          `${bucket}.s3.amazonaws.com`
+        ];
+        if (bucketHosts.includes(url.hostname)) {
+          key = decodeURIComponent(url.pathname.replace(/^\//, ''));
+        } else {
+          const pathStyleHosts = [`s3.${region}.amazonaws.com`, 's3.amazonaws.com'];
+          const path = decodeURIComponent(url.pathname.replace(/^\//, ''));
+          if (pathStyleHosts.includes(url.hostname) && path.startsWith(`${bucket}/`)) {
+            key = path.slice(bucket.length + 1);
+          } else {
+            return keyOrUrl;
+          }
+        }
+      }
+
+      const client = this.getClient();
 
       const command = new GetObjectCommand({
         Bucket: bucket,
@@ -243,7 +266,7 @@ export class S3Util {
       return presignedUrl;
     } catch (error: any) {
       logger.error('Failed to generate presigned download URL:', error);
-      return keyOrUrl;
+      throw error;
     }
   }
 

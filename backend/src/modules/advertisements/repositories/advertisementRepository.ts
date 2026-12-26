@@ -11,6 +11,19 @@ import {
 } from '../types/advertisement.types';
 
 export class AdvertisementRepository {
+  static async expireEndedAdvertisements(): Promise<number> {
+    const result = await pool.query(`
+      UPDATE advertisements
+      SET status = 'EXPIRED',
+          is_active = FALSE,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE end_date IS NOT NULL
+        AND end_date <= CURRENT_TIMESTAMP
+        AND status IN ('APPROVED', 'PUBLISHED');
+    `);
+    return result.rowCount ?? 0;
+  }
+
   /**
    * Fetch active, approved/published non-expired advertisements for homepage carousel
    */
@@ -30,7 +43,7 @@ export class AdvertisementRepository {
         AND a.approval_status = 'APPROVED'
         AND a.is_active = TRUE
         AND (a.start_date IS NULL OR a.start_date <= CURRENT_TIMESTAMP + INTERVAL '1 hour')
-        AND (a.end_date IS NULL OR a.end_date >= CURRENT_TIMESTAMP)
+        AND (a.end_date IS NULL OR a.end_date > CURRENT_TIMESTAMP)
       ORDER BY 
         CASE a.priority
           WHEN 'CRITICAL' THEN 4

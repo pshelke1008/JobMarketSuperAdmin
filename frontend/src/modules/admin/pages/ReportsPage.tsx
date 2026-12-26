@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 
 type FilterStatus = 'ALL' | 'PENDING' | 'RESOLVED' | 'IGNORED';
-type ActionType = 'ignore' | 'delete_content' | 'suspend_user' | 'unpublish_content';
+type ActionType = 'resolve' | 'ignore' | 'delete_content' | 'suspend_user' | 'unpublish_content';
 
 export const ReportsPage: React.FC = () => {
   const [reports, setReports] = useState<any[]>([]);
@@ -55,7 +55,9 @@ export const ReportsPage: React.FC = () => {
         if (liveJob) {
           setSelectedJobReport((prev: any) => ({ ...prev, ...liveJob }));
         }
-      } catch (_) {}
+      } catch (err: any) {
+        showToast(err.message || 'Could not load live job details', 'error');
+      }
     }
   };
 
@@ -67,7 +69,9 @@ export const ReportsPage: React.FC = () => {
         if (liveUser) {
           setSelectedEmployerReport((prev: any) => ({ ...prev, ...liveUser }));
         }
-      } catch (_) {}
+      } catch (err: any) {
+        showToast(err.message || 'Could not load live employer details', 'error');
+      }
     }
   };
 
@@ -90,7 +94,9 @@ export const ReportsPage: React.FC = () => {
       setReports(res.data || []);
       setTotal(res.total || 0);
     } catch (err: any) {
-      showToast('Failed to fetch platform content reports', 'error');
+      setReports([]);
+      setTotal(0);
+      showToast(err.message || 'Failed to fetch platform content reports', 'error');
     } finally {
       setLoading(false);
     }
@@ -110,12 +116,14 @@ export const ReportsPage: React.FC = () => {
     try {
       await AdminApiService.resolveReport(confirmModal.reportId, confirmModal.action);
       showToast(
-        confirmModal.action === 'unpublish_content'
+        confirmModal.action === 'resolve'
+          ? 'Report marked as resolved'
+          : confirmModal.action === 'unpublish_content'
           ? 'Job listing unpublished and report marked as resolved'
           : confirmModal.action === 'delete_content'
           ? 'Job listing permanently deleted'
           : confirmModal.action === 'suspend_user'
-          ? 'Violating user account suspended'
+          ? 'Reported user account blocked and report resolved'
           : 'Report marked as ignored',
         'success'
       );
@@ -357,6 +365,13 @@ export const ReportsPage: React.FC = () => {
                         <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
                           <button
                             className="btn btn-outline"
+                            style={{ padding: '5px 9px', fontSize: '11px' }}
+                            onClick={() => handleResolveAction(rep.id, 'resolve')}
+                          >
+                            Resolve
+                          </button>
+                          <button
+                            className="btn btn-outline"
                             style={{ padding: '5px 9px', fontSize: '11px', background: 'var(--success-light)', color: 'var(--success)' }}
                             onClick={() => handleResolveAction(rep.id, 'ignore')}
                           >
@@ -380,13 +395,15 @@ export const ReportsPage: React.FC = () => {
                               </button>
                             </>
                           )}
-                          <button
-                            className="btn"
-                            style={{ padding: '5px 9px', fontSize: '11px', background: '#3b82f6', color: 'white' }}
-                            onClick={() => handleResolveAction(rep.id, 'suspend_user')}
-                          >
-                            Suspend User
-                          </button>
+                          {rep.reported_user_id && (
+                            <button
+                              className="btn"
+                              style={{ padding: '5px 9px', fontSize: '11px', background: '#3b82f6', color: 'white' }}
+                              onClick={() => handleResolveAction(rep.id, 'suspend_user')}
+                            >
+                              Block User
+                            </button>
+                          )}
                         </div>
                       ) : (
                         <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
@@ -1090,7 +1107,7 @@ export const ReportsPage: React.FC = () => {
               }}
             >
               <div style={{ display: 'flex', gap: '8px' }}>
-                {selectedEmployerReport.status === 'PENDING' && (
+                {selectedEmployerReport.status === 'PENDING' && selectedEmployerReport.reported_user_id && (
                   <button
                     className="btn"
                     style={{ padding: '6px 14px', fontSize: '12px', background: '#3B82F6', color: 'white' }}
@@ -1100,7 +1117,7 @@ export const ReportsPage: React.FC = () => {
                       handleResolveAction(rId, 'suspend_user');
                     }}
                   >
-                    Suspend Employer
+                    Block Employer
                   </button>
                 )}
               </div>
@@ -1122,7 +1139,9 @@ export const ReportsPage: React.FC = () => {
       <AdminConfirmationModal
         isOpen={confirmModal.isOpen}
         title={
-          confirmModal.action === 'unpublish_content'
+          confirmModal.action === 'resolve'
+            ? 'Resolve Report'
+            : confirmModal.action === 'unpublish_content'
             ? 'Unpublish Flagged Job Listing'
             : confirmModal.action === 'delete_content'
             ? 'Delete Reported Job'
@@ -1131,25 +1150,29 @@ export const ReportsPage: React.FC = () => {
             : 'Ignore Report'
         }
         message={
-          confirmModal.action === 'unpublish_content'
+          confirmModal.action === 'resolve'
+            ? 'Mark this report as reviewed and resolved without applying an enforcement action?'
+            : confirmModal.action === 'unpublish_content'
             ? 'This will immediately unpublish this job listing from the mobile application and search indexes while keeping records for audit.'
             : confirmModal.action === 'delete_content'
             ? 'This will permanently delete the flagged job listing from the platform database. This action cannot be undone.'
             : confirmModal.action === 'suspend_user'
-            ? "This will deactivate the reported user's account. They will lose access to the platform immediately."
+            ? "This will block the reported user's account, revoke their active sessions, and prevent further access to the platform."
             : 'This report will be marked as ignored and removed from the active queue. No disciplinary action will be taken.'
         }
         confirmText={
-          confirmModal.action === 'unpublish_content'
+          confirmModal.action === 'resolve'
+            ? 'Resolve Report'
+            : confirmModal.action === 'unpublish_content'
             ? 'Unpublish Listing'
             : confirmModal.action === 'delete_content'
             ? 'Delete Job'
             : confirmModal.action === 'suspend_user'
-            ? 'Suspend Account'
+            ? 'Block Account'
             : 'Ignore Report'
         }
         cancelText="Cancel"
-        variant={confirmModal.action === 'ignore' ? 'warning' : confirmModal.action === 'unpublish_content' ? 'warning' : 'danger'}
+        variant={confirmModal.action === 'resolve' ? 'success' : confirmModal.action === 'ignore' ? 'warning' : confirmModal.action === 'unpublish_content' ? 'warning' : 'danger'}
         loading={isResolvingReport}
         onConfirm={handleConfirmResolve}
         onCancel={() => {

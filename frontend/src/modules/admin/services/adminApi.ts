@@ -256,7 +256,7 @@ export class AdminApiService {
     return this.getReports(params);
   }
 
-  static async resolveReport(id: string, action: 'ignore' | 'delete_content' | 'suspend_user' | 'unpublish_content') {
+  static async resolveReport(id: string, action: 'resolve' | 'ignore' | 'delete_content' | 'suspend_user' | 'unpublish_content') {
     const res = await apiFetch(`/api/v1/admin/reports/${id}/resolve`, {
       method: 'PATCH',
       body: JSON.stringify({ action })

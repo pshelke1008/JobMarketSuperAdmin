@@ -1,6 +1,9 @@
 import { Pool } from 'pg';
 import { env } from '../env';
 
+const isAwsRds = env.DATABASE_URL?.includes('amazonaws.com') || env.DATABASE_URL?.includes('sslmode=require');
+const isProduction = env.NODE_ENV === 'production' || isAwsRds;
+
 export const pool = new Pool({
   connectionString: env.DATABASE_URL,
   max: 10,
@@ -8,6 +11,7 @@ export const pool = new Pool({
   connectionTimeoutMillis: 10000,
   keepAlive: true,
   keepAliveInitialDelayMillis: 10000,
+  ...(isProduction ? { ssl: { rejectUnauthorized: false } } : {}),
 });
 
 pool.on('error', (err) => {
@@ -32,18 +36,28 @@ pool.on('connect', (client) => {
   });
 });
 
-export const checkDatabaseConnection = async () => {
-  try {
-    const client = await pool.connect();
-    console.log('✅ Database connected successfully');
-    await client.query(`
-      ALTER TABLE users ADD COLUMN IF NOT EXISTS has_password BOOLEAN DEFAULT TRUE;
-      ALTER TABLE users ADD COLUMN IF NOT EXISTS google_id VARCHAR(255);
-      ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_provider VARCHAR(50) DEFAULT 'email';
-    `);
-    client.release();
-  } catch (err) {
-    console.error('❌ Database connection error', err);
-    process.exit(-1);
+export const checkDatabaseConnection = async (retries = 5, delayMs = 3000): Promise<boolean> => {
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    try {
+      console.log(`📡 Connecting to PostgreSQL database (attempt ${attempt}/${retries})...`);
+      const client = await pool.connect();
+      console.log('✅ Database connected successfully');
+      await client.query(`
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS has_password BOOLEAN DEFAULT TRUE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS google_id VARCHAR(255);
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_provider VARCHAR(50) DEFAULT 'email';
+      `);
+      client.release();
+      return true;
+    } catch (err: any) {
+      console.error(`⚠️ Database connection attempt ${attempt} failed:`, err?.message || err);
+      if (attempt < retries) {
+        console.log(`⏳ Retrying database connection in ${delayMs / 1000}s...`);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      } else {
+        console.error('❌ Could not connect to database after maximum retries. Running in degraded state.');
+      }
+    }
   }
+  return false;
 };

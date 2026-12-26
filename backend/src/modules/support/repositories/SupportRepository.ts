@@ -21,6 +21,10 @@ export interface SupportTicket {
   created_at: Date;
   updated_at: Date;
   last_reply_at: Date;
+  last_message_at?: Date;
+  last_message?: string;
+  last_message_sender_name?: string;
+  last_message_sender_role?: string;
   ip_address: string | null;
   browser: string | null;
   device: string | null;
@@ -104,7 +108,17 @@ export class SupportRepository {
   }
 
   static async findByUserId(userId: string): Promise<SupportTicket[]> {
-    const query = `SELECT * FROM support_tickets WHERE user_id = $1 ORDER BY last_reply_at DESC;`;
+    const query = `
+      SELECT st.*,
+        COALESCE(
+          (SELECT MAX(sm.created_at) FROM support_messages sm WHERE sm.ticket_id = st.id),
+          st.last_reply_at,
+          st.created_at
+        ) AS last_message_at
+      FROM support_tickets st
+      WHERE st.user_id = $1
+      ORDER BY last_message_at DESC, st.created_at DESC, st.id DESC;
+    `;
     const result = await pool.query(query, [userId]);
     return result.rows;
   }
@@ -160,9 +174,22 @@ export class SupportRepository {
     const offset = filters.offset || 0;
     
     const selectQuery = `
-      SELECT * FROM support_tickets 
-      ${whereClause} 
-      ORDER BY last_reply_at DESC 
+      SELECT st.*,
+        COALESCE(latest_message.created_at, st.last_reply_at, st.created_at) AS last_message_at,
+        COALESCE(NULLIF(latest_message.message, ''), st.description) AS last_message,
+        COALESCE(latest_message.sender_name, st.full_name) AS last_message_sender_name,
+        COALESCE(latest_message.sender_role, 'user') AS last_message_sender_role
+      FROM support_tickets st
+      LEFT JOIN LATERAL (
+        SELECT sm.id, sm.message, sm.created_at, u.name AS sender_name, u.role AS sender_role
+        FROM support_messages sm
+        LEFT JOIN users u ON u.id = sm.sender_id
+        WHERE sm.ticket_id = st.id
+        ORDER BY sm.created_at DESC, sm.id DESC
+        LIMIT 1
+      ) latest_message ON TRUE
+      ${whereClause}
+      ORDER BY last_message_at DESC, st.created_at DESC, st.id DESC
       LIMIT $${paramIndex++} OFFSET $${paramIndex++};
     `;
     const selectValues = [...values, limit, offset];
@@ -222,8 +249,11 @@ export class SupportRepository {
       
       // Update last_reply_at on ticket
       await client.query(
-        `UPDATE support_tickets SET last_reply_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
-        [message.ticket_id]
+        `UPDATE support_tickets
+         SET last_reply_at = GREATEST(COALESCE(last_reply_at, $2), $2),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1`,
+        [message.ticket_id, createdMsg.created_at]
       );
       
       await client.query('COMMIT');

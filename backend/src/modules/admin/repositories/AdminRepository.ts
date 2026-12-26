@@ -750,6 +750,8 @@ export class AdminRepository {
     `;
     const result = await pool.query(query, [status, rejectReason || null, jobId]);
     await CacheService.invalidatePattern('cache:jobs:*');
+    await CacheService.invalidatePattern('cache:job:*');
+    await CacheService.invalidatePattern('search:jobs:*');
     await CacheService.invalidate('cache:admin:stats');
     return result.rows[0];
   }
@@ -849,7 +851,7 @@ export class AdminRepository {
   static async getReports(filters: { page: number; limit: number; status?: string }): Promise<PaginatedResult<any>> {
     const { page, limit, status } = filters;
     const safePage = isNaN(Number(page)) || Number(page) < 1 ? 1 : Math.floor(Number(page));
-    const safeLimit = isNaN(Number(limit)) || Number(limit) < 1 ? 10 : Math.floor(Number(limit));
+    const safeLimit = isNaN(Number(limit)) || Number(limit) < 1 ? 10 : Math.min(Math.floor(Number(limit)), 100);
     const offset = (safePage - 1) * safeLimit;
 
     const values: any[] = [];
@@ -889,7 +891,12 @@ export class AdminRepository {
       LEFT JOIN users u1 ON r.reporter_id = u1.id
       LEFT JOIN users u2 ON r.reported_user_id = u2.id
       LEFT JOIN jobs j ON (r.reported_content_type = 'JOB' AND r.reported_content_id = j.id::text)
-      LEFT JOIN companies c ON (j.employer_id = c.employer_id OR u2.id = c.employer_id)
+      LEFT JOIN LATERAL (
+        SELECT company.*
+        FROM companies company
+        WHERE company.employer_id = COALESCE(j.employer_id, u2.id)
+        LIMIT 1
+      ) c ON TRUE
       ${whereClause}
       ORDER BY r.created_at DESC
       LIMIT $${values.length + 1} OFFSET $${values.length + 2};
