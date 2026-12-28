@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { AdminApiService } from '../services/adminApi';
 import { useToast } from '../../../hooks/useToast';
-import { getInitials, formatNumber } from '../../../utils/helpers';
+import { getInitials, formatNumber, formatSalaryRange } from '../../../utils/helpers';
 import { CompanyDefaultLogo } from '../../../components/company/CompanyDefaultLogo';
 import {
   Eye,
@@ -466,7 +466,7 @@ export const EmployerManagementPage: React.FC = () => {
                         <div key={j.id} style={{ padding: '10px 12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                           <div>
                             <strong style={{ fontSize: '13.5px', color: '#0f172a' }}>{j.title}</strong>
-                            <div style={{ fontSize: '12px', color: '#64748b' }}>{j.location} • ₹{formatNumber(j.salary_min)} - ₹{formatNumber(j.salary_max)}</div>
+                            <div style={{ fontSize: '12px', color: '#64748b' }}>{j.location} • {formatSalaryRange(j.salary_min, j.salary_max)}</div>
                           </div>
                           <span className={`status-badge ${j.status === 'APPROVED' ? 'status-active' : j.status === 'REJECTED' ? 'status-blocked' : 'status-pending'}`}>
                             {j.status}

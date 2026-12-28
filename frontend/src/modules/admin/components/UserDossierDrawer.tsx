@@ -31,7 +31,7 @@ import {
   Globe,
   Layers
 } from 'lucide-react';
-import { getInitials } from '../../../utils/helpers';
+import { getInitials, formatSalaryRange } from '../../../utils/helpers';
 
 export type DossierTab = 'overview' | 'activity' | 'applications' | 'saved_jobs' | 'support_tickets';
 
@@ -1273,15 +1273,10 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                                 >
                                   <span>🏢 {app.job_company || 'Employer'}</span>
                                   {app.job_location && <span>📍 {app.job_location}</span>}
-                                  {app.salary_min && (
-                                    <span>
-                                      💰 ₹{Number(app.salary_min).toLocaleString()}
-                                      {app.salary_max
-                                        ? ` - ₹${Number(app.salary_max).toLocaleString()}`
-                                        : ''}
-                                      /mo
-                                    </span>
-                                  )}
+                                  <span>
+                                    💰 {formatSalaryRange(app.salary_min, app.salary_max)}
+                                    {((Number(app.salary_min) || 0) > 0 || (Number(app.salary_max) || 0) > 0) ? '/mo' : ''}
+                                  </span>
                                 </div>
                               </div>
 
@@ -1487,15 +1482,10 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                               >
                                 <span>🏢 {sj.company || 'Employer'}</span>
                                 {sj.location && <span>📍 {sj.location}</span>}
-                                {sj.salary_min && (
-                                  <span>
-                                    💰 ₹{Number(sj.salary_min).toLocaleString()}
-                                    {sj.salary_max
-                                      ? ` - ₹${Number(sj.salary_max).toLocaleString()}`
-                                      : ''}
-                                    /mo
-                                  </span>
-                                )}
+                                <span>
+                                  💰 {formatSalaryRange(sj.salary_min, sj.salary_max)}
+                                  {((Number(sj.salary_min) || 0) > 0 || (Number(sj.salary_max) || 0) > 0) ? '/mo' : ''}
+                                </span>
                                 {sj.job_type && <span>⏱ {sj.job_type}</span>}
                               </div>
                             </div>

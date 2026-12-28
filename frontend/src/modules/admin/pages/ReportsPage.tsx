@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { AdminApiService } from '../services/adminApi';
 import { useToast } from '../../../hooks/useToast';
 import { AdminConfirmationModal } from '../components/AdminConfirmationModal';
+import { formatSalaryRange } from '../../../utils/helpers';
 import {
   Building2,
   Briefcase,
@@ -666,9 +667,8 @@ export const ReportsPage: React.FC = () => {
                 <div style={{ background: '#FFFFFF', border: '1px solid #E2E8F0', padding: '10px 14px', borderRadius: '8px' }}>
                   <span style={{ fontSize: '11px', color: '#64748B', fontWeight: '600', display: 'block' }}>Salary Range</span>
                   <strong style={{ fontSize: '13.5px', color: '#0F172A' }}>
-                    {selectedJobReport.job_salary_min || selectedJobReport.job_salary_max
-                      ? `₹${Number(selectedJobReport.job_salary_min || 0).toLocaleString()} - ₹${Number(selectedJobReport.job_salary_max || 0).toLocaleString()} / month`
-                      : 'Salary Not Disclosed'}
+                    {formatSalaryRange(selectedJobReport.job_salary_min, selectedJobReport.job_salary_max)}
+                    {((Number(selectedJobReport.job_salary_min) || 0) > 0 || (Number(selectedJobReport.job_salary_max) || 0) > 0) ? ' / month' : ''}
                   </strong>
                 </div>
 

@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { AdminApiService } from '../services/adminApi';
 import { useToast } from '../../../hooks/useToast';
 import { CompanyDefaultLogo } from '../../../components/company/CompanyDefaultLogo';
-import { formatNumber } from '../../../utils/helpers';
+import { formatNumber, formatSalaryRange } from '../../../utils/helpers';
 import {
   Eye,
   EyeOff,
@@ -269,7 +269,7 @@ export const JobsPage: React.FC = () => {
                     </td>
                     <td>{job.location}</td>
                     <td>{((job as any).experience_required === false || (job.min_experience === 0 && (job.max_experience === 0 || !job.max_experience))) ? 'Fresher' : `${job.min_experience} - ${job.max_experience} Yrs`}</td>
-                    <td>₹{formatNumber(job.salary_min)} - ₹{formatNumber(job.salary_max)}</td>
+                    <td>{formatSalaryRange(job.salary_min, job.salary_max)}</td>
                     <td>{job.openings}</td>
                     <td>
                       <span className={`status-badge ${job.status === 'APPROVED' ? 'status-active' : job.status === 'REJECTED' ? 'status-blocked' : job.status === 'UNPUBLISHED' ? 'status-inactive' : 'status-pending'}`}>
@@ -525,7 +525,7 @@ export const JobsPage: React.FC = () => {
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '16px', fontWeight: '800', color: '#1e3a8a', marginBottom: '12px' }}>
                   <IndianRupee size={20} style={{ color: '#2563eb' }} />
-                  <span>₹{formatNumber(selectedJob.salary_min)} - ₹{formatNumber(selectedJob.salary_max)} per month</span>
+                  <span>{formatSalaryRange(selectedJob.salary_min, selectedJob.salary_max)}{((Number(selectedJob.salary_min) || 0) > 0 || (Number(selectedJob.salary_max) || 0) > 0) ? ' per month' : ''}</span>
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', fontSize: '12.5px' }}>
                   <span style={{ padding: '6px 12px', borderRadius: '8px', background: selectedJob.overtime ? '#dbeafe' : '#f1f5f9', color: selectedJob.overtime ? '#1d4ed8' : '#64748b', border: selectedJob.overtime ? '1px solid #bfdbfe' : '1px solid #e2e8f0', fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
@@ -613,9 +613,7 @@ export const JobsPage: React.FC = () => {
               <div style={{ fontSize: '12.5px', color: '#475569', display: 'flex', flexDirection: 'column', gap: '4px' }}>
                 <div><strong>Company:</strong> {jobToPublish.company || '—'}</div>
                 <div><strong>Location:</strong> {jobToPublish.location}</div>
-                {jobToPublish.salary_min && (
-                  <div><strong>Salary:</strong> ₹{formatNumber(jobToPublish.salary_min)} - ₹{formatNumber(jobToPublish.salary_max)} / month</div>
-                )}
+                <div><strong>Salary:</strong> {formatSalaryRange(jobToPublish.salary_min, jobToPublish.salary_max)}{((Number(jobToPublish.salary_min) || 0) > 0 || (Number(jobToPublish.salary_max) || 0) > 0) ? ' / month' : ''}</div>
               </div>
             </div>
 

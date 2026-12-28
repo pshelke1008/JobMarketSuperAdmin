@@ -64,7 +64,7 @@ cp .env.example .env
 
 ```bash
 npm run dev
-# Runs on http://localhost:5010
+# Runs on http://localhost:5000
 ```
 
 ### Production
@@ -79,11 +79,51 @@ See `.env.example` for all required variables. Key ones:
 
 | Variable | Description |
 |---|---|
-| `PORT` | Server port (default: 5010) |
+| `PORT` | Server port (default: 5000) |
 | `DATABASE_URL` | PostgreSQL connection string |
 | `JWT_ACCESS_SECRET` | JWT signing secret |
 | `AWS_*` | S3 bucket credentials for logo uploads |
 | `BREVO_API_KEY` | Email service for notifications |
+
+## AWS Deployment
+
+The GitHub Actions workflow in `.github/workflows/deploy-aws.yml` deploys this
+repository separately from `JobMarketBackend`. It builds and pushes
+`jobmarket-superadmin-backend` to ECR, updates the
+`jobmarket-superadmin-service` service in `jobmarket-cluster`, and publishes
+the frontend to its private S3 bucket and CloudFront distribution. The backend
+listens on port `5000` and uses `/health` for its health check.
+
+The workflow uses IAM access keys (not GitHub OIDC). Add these **repository
+secrets to JobMarketSuperAdmin**:
+
+| Secret | Value |
+|---|---|
+| `AWS_ACCESS_KEY_ID` | Access key for the dedicated deployment IAM user |
+| `AWS_SECRET_ACCESS_KEY` | Secret key for that IAM user |
+| `ADMIN_S3_BUCKET` | Admin frontend bucket name from Terraform output `s3_admin_bucket` |
+| `ADMIN_CLOUDFRONT_DISTRIBUTION_ID` | Admin distribution ID from `cloudfront_admin_distribution_id` |
+
+Scope the IAM user's permissions to the SuperAdmin ECR repository, ECS service,
+admin S3 bucket, and admin CloudFront distribution. ECR authorization uses
+`ecr:GetAuthorizationToken` on `*`; image push actions should be scoped to
+`jobmarket-superadmin-backend`. ECS needs `UpdateService` and `DescribeServices`
+on `jobmarket-superadmin-service`. Frontend deployment needs bucket
+list/object write and delete permissions, plus CloudFront invalidation on the
+admin distribution.
+
+Before deploying, enable both `enable_admin_frontend` and
+`enable_admin_backend` in Terraform and apply the infrastructure. Populate the
+`jobmarket/production/superadmin-backend` Secrets Manager secret with the real
+database URL and strong JWT secrets; replace the initial
+`REPLACE_WITH_RDS_SECRET` placeholder. Set any required email, Firebase, Redis,
+and Kafka credentials there as well. The Admin CloudFront distribution routes
+`/api/*` through the ALB to the dedicated SuperAdmin target group; the
+frontend therefore uses same-origin API URLs.
+
+Push to `main` or `production` to deploy automatically, or run the workflow
+manually with `workflow_dispatch`. The AWS resources and GitHub repository
+secrets must exist before starting the workflow.
 
 ---
 

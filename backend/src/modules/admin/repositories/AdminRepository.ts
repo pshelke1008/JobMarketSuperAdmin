@@ -53,7 +53,7 @@ export class AdminRepository {
       const companyCountQuery = `
         SELECT COUNT(DISTINCT company_name) as total_companies 
         FROM users 
-        WHERE role = 'employer' AND company_name IS NOT NULL;
+        WHERE LOWER(TRIM(role)) IN ('employer', 'recruiter') AND company_name IS NOT NULL;
       `;
 
       const [uRes, jRes, aRes, rRes, oRes, cRes] = await Promise.all([
@@ -743,16 +743,33 @@ export class AdminRepository {
 
   static async updateJobStatus(jobId: string, status: string, rejectReason?: string): Promise<any> {
     const query = `
-      UPDATE jobs 
+      UPDATE jobs j
       SET status = $1, reject_reason = $2, updated_at = CURRENT_TIMESTAMP
-      WHERE id = $3
-      RETURNING *;
+      WHERE j.id = $3
+        AND (
+          UPPER(COALESCE(j.status, '')) NOT IN ('UNPUBLISHED', 'DELETED')
+          OR (UPPER(j.status) = 'UNPUBLISHED' AND UPPER($1) = 'UNPUBLISHED')
+          OR UPPER($1) = 'DELETED'
+        )
+        AND (
+          UPPER($1) NOT IN ('APPROVED', 'ACTIVE')
+          OR j.employer_id IS NULL
+          OR EXISTS (
+            SELECT 1 FROM users eu
+            WHERE eu.id = j.employer_id AND UPPER(COALESCE(eu.status, '')) = 'ACTIVE'
+          )
+        )
+      RETURNING j.*;
     `;
     const result = await pool.query(query, [status, rejectReason || null, jobId]);
     await CacheService.invalidatePattern('cache:jobs:*');
     await CacheService.invalidatePattern('cache:job:*');
     await CacheService.invalidatePattern('search:jobs:*');
+    await CacheService.invalidate('cache:companies:all');
+    await CacheService.invalidate('homepage:advertisements');
+    await CacheService.invalidatePattern('cache:ads:*');
     await CacheService.invalidate('cache:admin:stats');
+    await CacheService.invalidate('cache:admin:job_stats');
     return result.rows[0];
   }
 
@@ -857,7 +874,7 @@ export class AdminRepository {
     const values: any[] = [];
     let whereClause = '';
     if (status && status !== 'ALL') {
-      values.push(status);
+      values.push(status.toUpperCase());
       whereClause = `WHERE r.status = $${values.length}`;
     }
 

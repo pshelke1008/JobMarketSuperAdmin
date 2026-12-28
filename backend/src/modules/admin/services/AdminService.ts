@@ -10,8 +10,20 @@ import { NotificationService } from '../../notifications/services/NotificationSe
 import { PushNotificationService } from '../../notifications/services/PushNotificationService';
 import { logger } from '../../../utils/logger';
 import { S3Util } from '../../../utils/s3';
+import { CacheService } from '../../../utils/redisCache';
 
 export class AdminService {
+  private static async invalidateJobVisibilityCaches(): Promise<void> {
+    await Promise.all([
+      CacheService.invalidatePattern('cache:jobs:*'),
+      CacheService.invalidatePattern('cache:job:*'),
+      CacheService.invalidatePattern('search:jobs:*'),
+      CacheService.invalidate('cache:companies:all'),
+      CacheService.invalidate('homepage:advertisements'),
+      CacheService.invalidatePattern('cache:ads:*'),
+    ]);
+  }
+
   // Stats & Charts
   static async getDashboardData() {
     const stats = await AdminRepository.getStats();
@@ -37,47 +49,76 @@ export class AdminService {
       throw new BadRequestError('Invalid user status. Allowed: ACTIVE, INACTIVE, BLOCKED');
     }
 
-    const user = await UserRepository.findById(userId);
-    if (!user) {
-      throw new NotFoundError('User not found');
-    }
+    const client = await pool.connect();
+    let isEmployer = false;
+    try {
+      await client.query('BEGIN');
+      const userResult = await client.query(
+        'SELECT id, role FROM users WHERE id = $1 FOR UPDATE',
+        [userId]
+      );
+      if (userResult.rows.length === 0) {
+        throw new NotFoundError('User not found');
+      }
 
-    await UserRepository.updateStatus(userId, status);
-    await AuditRepository.logAction('USER_STATUS_UPDATED', adminId, 'Admin', ip, ua, { targetUserId: userId, status });
-
-    // Immediately revoke all active sessions on suspension
-    if (status === 'BLOCKED' || status === 'INACTIVE') {
-      try {
-        await pool.query(
+      const role = String(userResult.rows[0].role || '').trim().toLowerCase();
+      isEmployer = ['employer', 'recruiter'].includes(role);
+      await client.query(
+        'UPDATE users SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+        [status, userId]
+      );
+      if (isEmployer && status !== 'ACTIVE') {
+        await client.query(
+          `UPDATE jobs
+           SET status = 'UNPUBLISHED', updated_at = CURRENT_TIMESTAMP
+           WHERE employer_id = $1
+             AND (status IS NULL OR UPPER(BTRIM(status)) IN ('ACTIVE', 'APPROVED'))`,
+          [userId]
+        );
+      }
+      if (status === 'BLOCKED' || status === 'INACTIVE') {
+        await client.query(
           'UPDATE sessions SET revoked = TRUE, revoked_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND revoked = FALSE',
           [userId]
         );
-        // Invalidate Redis session cache
-        try {
-          const { CacheService } = await import('../../../utils/redisCache');
-          await CacheService.invalidatePattern('session:active:*');
-          await CacheService.invalidatePattern('session:revoked_state:*');
-        } catch (_) { /* Redis optional */ }
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
 
-        // Send in-app notification if blocked
-        if (status === 'BLOCKED') {
-          try {
-            await pool.query(
-              `INSERT INTO notifications (user_id, title, message, type, read, created_at, updated_at)
-               VALUES ($1, $2, $3, $4, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-              [
-                userId,
-                'Account Suspended',
-                'Your account has been suspended by the platform administrator. Please contact support@jobmarket.com if you believe this is an error.',
-                'SYSTEM'
-              ]
-            );
-          } catch (_) { /* Non-blocking */ }
-        }
-      } catch (revokeErr: any) {
-        logger.warn(`Failed to revoke sessions for user ${userId}:`, revokeErr?.message);
+    await CacheService.invalidate(`user:profile:${userId}`);
+    if (isEmployer) {
+      await this.invalidateJobVisibilityCaches();
+    }
+    if (status === 'BLOCKED' || status === 'INACTIVE') {
+      try {
+        await CacheService.invalidatePattern('session:active:*');
+        await CacheService.invalidatePattern('session:revoked_state:*');
+      } catch (error) {
+        logger.warn(`Failed to invalidate session cache for user ${userId}:`, error);
       }
     }
+    if (status === 'BLOCKED') {
+      try {
+        await pool.query(
+          `INSERT INTO notifications (user_id, title, message, type, read, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+          [
+            userId,
+            'Account Suspended',
+            'Your account has been suspended by the platform administrator. Please contact support@jobmarket.com if you believe this is an error.',
+            'SYSTEM'
+          ]
+        );
+      } catch (error) {
+        logger.warn(`Failed to notify suspended user ${userId}:`, error);
+      }
+    }
+    await AuditRepository.logAction('USER_STATUS_UPDATED', adminId, 'Admin', ip, ua, { targetUserId: userId, status });
 
     return { success: true, message: `User status successfully updated to ${status}` };
   }
@@ -88,7 +129,40 @@ export class AdminService {
       throw new NotFoundError('User not found');
     }
 
-    await pool.query('DELETE FROM users WHERE id = $1', [userId]);
+    const client = await pool.connect();
+    let isEmployer = false;
+    try {
+      await client.query('BEGIN');
+      const userResult = await client.query(
+        'SELECT id, role FROM users WHERE id = $1 FOR UPDATE',
+        [userId]
+      );
+      if (userResult.rows.length === 0) {
+        throw new NotFoundError('User not found');
+      }
+      isEmployer = ['employer', 'recruiter'].includes(
+        String(userResult.rows[0].role || '').trim().toLowerCase()
+      );
+      if (isEmployer) {
+        await client.query(
+          `UPDATE jobs
+           SET status = 'DELETED', updated_at = CURRENT_TIMESTAMP
+           WHERE employer_id = $1 AND UPPER(COALESCE(status, '')) <> 'DELETED'`,
+          [userId]
+        );
+      }
+      await client.query('DELETE FROM users WHERE id = $1', [userId]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+    await CacheService.invalidate(`user:profile:${userId}`);
+    if (isEmployer) {
+      await this.invalidateJobVisibilityCaches();
+    }
     await AuditRepository.logAction('USER_DELETED', adminId, 'Admin', ip, ua, { targetUserId: userId, email: user.email });
 
     return { success: true, message: 'User successfully deleted' };
@@ -135,6 +209,9 @@ export class AdminService {
     }
 
     const updatedJob = await AdminRepository.updateJobStatus(jobId, 'APPROVED');
+    if (!updatedJob) {
+      throw new BadRequestError('This job cannot be approved because it was unpublished, deleted, or its employer is inactive');
+    }
     await AuditRepository.logAction('JOB_APPROVED', adminId, 'Admin', ip, ua, { jobId, title: job.title });
 
     if (job.employer_id || job.employerId) {
@@ -146,6 +223,15 @@ export class AdminService {
         '/dashboard?tab=manage'
       ).catch(err => logger.error('Failed to notify employer on job approval:', err));
     }
+
+    const fullJobData = { ...job, ...updatedJob, id: jobId };
+    import('../../../config/kafka').then(({ publishKafkaEvent, TOPICS }) => {
+      publishKafkaEvent(TOPICS.JOB_EVENTS, { eventType: 'JOB_PUBLISHED', job: fullJobData }).catch((error) => {
+        logger.error('Failed to publish admin job approval event:', error);
+      });
+    }).catch((error) => {
+      logger.error('Failed to load Kafka publisher for admin job approval:', error);
+    });
 
     return { success: true, job: updatedJob };
   }
@@ -161,6 +247,9 @@ export class AdminService {
     }
 
     const updatedJob = await AdminRepository.updateJobStatus(jobId, 'REJECTED', rejectReason);
+    if (!updatedJob) {
+      throw new BadRequestError('Unpublished or deleted jobs cannot be changed');
+    }
     await AuditRepository.logAction('JOB_REJECTED', adminId, 'Admin', ip, ua, { jobId, title: job.title, reason: rejectReason });
 
     if (job.employer_id || job.employerId) {
@@ -193,7 +282,10 @@ export class AdminService {
         'Job Listing Unpublished',
         `Your job opening "${job.title}" was unpublished by the administrator${reason ? `: "${reason}"` : '.'}`,
         'JOB_STATUS',
-        '/dashboard?tab=manage'
+        '/dashboard?tab=manage',
+        'JOB',
+        String(jobId),
+        { reason: reason || null, status: 'UNPUBLISHED' }
       ).catch(err => logger.error('Failed to notify employer on job unpublish:', err));
     }
 
@@ -206,7 +298,10 @@ export class AdminService {
       throw new NotFoundError('Job listing not found');
     }
 
-    await pool.query('DELETE FROM jobs WHERE id = $1', [jobId]);
+    const deletedJob = await AdminRepository.updateJobStatus(jobId, 'DELETED');
+    if (!deletedJob) {
+      throw new BadRequestError('This job is already unpublished or deleted');
+    }
     if (adminId) {
       await AuditRepository.logAction('JOB_DELETED', adminId, 'Admin', ip, ua, { jobId, title: job.title, reason });
     }
@@ -516,13 +611,14 @@ export class AdminService {
       throw new BadRequestError('Invalid resolution action');
     }
 
+    let invalidateJobs = false;
     const report = await clientTransaction(async (client) => {
       const reportRes = await client.query('SELECT * FROM reports WHERE id = $1 FOR UPDATE', [reportId]);
       const currentReport = reportRes.rows[0];
       if (!currentReport) {
         throw new NotFoundError('Report not found');
       }
-      if (currentReport.status !== 'PENDING') {
+      if (String(currentReport.status).toUpperCase() !== 'PENDING') {
         throw new ConflictError('This report has already been reviewed');
       }
       if (resolutionAction === 'suspend_user' && !currentReport.reported_user_id) {
@@ -535,23 +631,42 @@ export class AdminService {
 
       if (resolutionAction === 'suspend_user') {
         const userRes = await client.query(
-          "UPDATE users SET status = 'BLOCKED', updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING id",
+          "UPDATE users SET status = 'BLOCKED', updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING id, role",
           [currentReport.reported_user_id]
         );
-        if (userRes.rows.length === 0) {
+        const reportedUser = userRes.rows[0];
+        if (!reportedUser) {
           throw new NotFoundError('Reported user not found');
         }
         await client.query(
           'UPDATE sessions SET revoked = TRUE, revoked_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND revoked = FALSE',
           [currentReport.reported_user_id]
         );
+        if (['employer', 'recruiter'].includes(String(reportedUser.role || '').trim().toLowerCase())) {
+          await client.query(
+            `UPDATE jobs
+             SET status = 'UNPUBLISHED', updated_at = CURRENT_TIMESTAMP
+             WHERE employer_id = $1
+               AND (status IS NULL OR UPPER(BTRIM(status)) IN ('ACTIVE', 'APPROVED'))`,
+            [currentReport.reported_user_id]
+          );
+          invalidateJobs = true;
+        }
       } else if (resolutionAction === 'delete_content' || resolutionAction === 'delete_job') {
-        await client.query('DELETE FROM jobs WHERE id::text = $1', [currentReport.reported_content_id]);
-      } else if (resolutionAction === 'unpublish_content' || resolutionAction === 'unpublish_job') {
         await client.query(
-          "UPDATE jobs SET status = 'UNPUBLISHED' WHERE id::text = $1",
+          `UPDATE jobs
+           SET status = 'DELETED', updated_at = CURRENT_TIMESTAMP
+           WHERE id::text = $1 AND UPPER(COALESCE(status, '')) <> 'DELETED'`,
           [currentReport.reported_content_id]
         );
+        invalidateJobs = true;
+      } else if (resolutionAction === 'unpublish_content' || resolutionAction === 'unpublish_job') {
+        await client.query(
+          `UPDATE jobs SET status = 'UNPUBLISHED', updated_at = CURRENT_TIMESTAMP
+           WHERE id::text = $1 AND UPPER(COALESCE(status, '')) <> 'DELETED'`,
+          [currentReport.reported_content_id]
+        );
+        invalidateJobs = true;
       }
 
       const status = resolutionAction === 'ignore' ? 'IGNORED' : 'RESOLVED';
@@ -564,7 +679,6 @@ export class AdminService {
 
     if (resolutionAction === 'suspend_user') {
       const userId = report.reported_user_id;
-      const { CacheService } = await import('../../../utils/redisCache');
       await CacheService.invalidate(`user:profile:${userId}`);
       try {
         await CacheService.invalidatePattern('session:active:*');
@@ -586,12 +700,9 @@ export class AdminService {
       } catch (error) {
         logger.warn(`Failed to notify suspended user ${userId}:`, error);
       }
-    } else if (['delete_content', 'delete_job', 'unpublish_content', 'unpublish_job'].includes(resolutionAction)) {
-      const { CacheService } = await import('../../../utils/redisCache');
-      await CacheService.invalidatePattern('cache:jobs:*');
-      await CacheService.invalidatePattern('cache:job:*');
-      await CacheService.invalidatePattern('search:jobs:*');
-      await CacheService.invalidate('cache:admin:stats');
+    }
+    if (invalidateJobs) {
+      await this.invalidateJobVisibilityCaches();
     }
 
     await AuditRepository.logAction('REPORT_RESOLVED', adminId, 'Admin', ip, ua, { reportId, action: resolutionAction });

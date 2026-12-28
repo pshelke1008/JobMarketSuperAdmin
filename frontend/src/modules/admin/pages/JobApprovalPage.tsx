@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { AdminApiService } from '../services/adminApi';
 import { useToast } from '../../../hooks/useToast';
-import { formatNumber, formatDate } from '../../../utils/helpers';
+import { formatNumber, formatDate, formatSalaryRange } from '../../../utils/helpers';
 import { CompanyDefaultLogo } from '../../../components/company/CompanyDefaultLogo';
 import { AdminConfirmationModal } from '../components/AdminConfirmationModal';
 import {
@@ -1155,7 +1155,7 @@ export const JobApprovalPage: React.FC = () => {
                     <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', marginTop: '12px', fontSize: '13px', color: 'var(--text-secondary)' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <IndianRupee size={14} style={{ color: '#2563eb' }} />
-                        <strong>Salary:</strong>&nbsp;₹{formatNumber(job.salary_min)} - ₹{formatNumber(job.salary_max)} / month
+                        <strong>Salary:</strong>&nbsp;{formatSalaryRange(job.salary_min, job.salary_max)}{((Number(job.salary_min) || 0) > 0 || (Number(job.salary_max) || 0) > 0) ? ' / month' : ''}
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <GraduationCap size={14} style={{ color: '#2563eb' }} />
@@ -1385,7 +1385,7 @@ export const JobApprovalPage: React.FC = () => {
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '16px', fontWeight: '800', color: '#1e3a8a', marginBottom: '12px' }}>
                   <IndianRupee size={20} style={{ color: '#2563eb' }} />
-                  <span>₹{formatNumber(selectedJob.salary_min)} - ₹{formatNumber(selectedJob.salary_max)} per month</span>
+                  <span>{formatSalaryRange(selectedJob.salary_min, selectedJob.salary_max)}{((Number(selectedJob.salary_min) || 0) > 0 || (Number(selectedJob.salary_max) || 0) > 0) ? ' per month' : ''}</span>
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', fontSize: '12.5px' }}>
                   <span style={{ padding: '6px 12px', borderRadius: '8px', background: selectedJob.overtime ? '#dbeafe' : '#f1f5f9', color: selectedJob.overtime ? '#1d4ed8' : '#64748b', border: selectedJob.overtime ? '1px solid #bfdbfe' : '1px solid #e2e8f0', fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
@@ -1478,9 +1478,7 @@ export const JobApprovalPage: React.FC = () => {
               <div style={{ fontSize: '12.5px', color: '#475569', display: 'flex', flexDirection: 'column', gap: '4px' }}>
                 <div><strong>Company:</strong> {jobToApprove.company || '—'}</div>
                 <div><strong>Location:</strong> {jobToApprove.location} ({jobToApprove.midc_zone || 'General'})</div>
-                {jobToApprove.salary_min && (
-                  <div><strong>Salary:</strong> ₹{formatNumber(jobToApprove.salary_min)} - ₹{formatNumber(jobToApprove.salary_max)} / month</div>
-                )}
+                <div><strong>Salary:</strong> {formatSalaryRange(jobToApprove.salary_min, jobToApprove.salary_max)}{((Number(jobToApprove.salary_min) || 0) > 0 || (Number(jobToApprove.salary_max) || 0) > 0) ? ' / month' : ''}</div>
               </div>
             </div>
 

@@ -90,6 +90,22 @@ export const formatNumber = (num: number): string => {
   return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 };
 
+export const formatSalaryRange = (min?: number | string | null, max?: number | string | null): string => {
+  const minValue = Number(min) || 0;
+  const maxValue = Number(max) || 0;
+
+  if (minValue <= 0 && maxValue <= 0) return 'Not Disclosed';
+
+  const format = (value: number) =>
+    value.toLocaleString('en-IN');
+
+  if (minValue > 0 && maxValue > 0) {
+    return `₹${format(minValue)} - ₹${format(maxValue)}`;
+  }
+  if (minValue > 0) return `₹${format(minValue)}+`;
+  return `Up to ₹${format(maxValue)}`;
+};
+
 export const escapeHtml = (str: string): string => {
   const div = document.createElement('div');
   div.textContent = str;
