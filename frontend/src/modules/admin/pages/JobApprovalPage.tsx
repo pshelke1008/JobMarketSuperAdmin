@@ -1,9 +1,15 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AdminApiService } from '../services/adminApi';
 import { useToast } from '../../../hooks/useToast';
-import { formatNumber, formatDate, formatSalaryRange } from '../../../utils/helpers';
+import { copyToClipboard, formatNumber } from '../../../utils/helpers';
+import { showDate } from '../../../utils/adminDates';
+import { getJobStatus, JOB_STATUS_LABELS } from '../../../utils/jobStatus';
+import { showExperience, showSalary, toList } from '../../../utils/jobText';
 import { CompanyDefaultLogo } from '../../../components/company/CompanyDefaultLogo';
+import { JobPerkChips } from '../components/JobPerkChips';
 import { AdminConfirmationModal } from '../components/AdminConfirmationModal';
+import { LoadError, TablePager } from '../components/ListParts';
+import { useLiveData } from '../hooks/useLiveData';
 import {
   Eye,
   CheckCircle2,
@@ -22,8 +28,6 @@ import {
   Layers,
   GraduationCap,
   Home,
-  Utensils,
-  Bus,
   Calendar,
   ListChecks,
   X,
@@ -36,21 +40,38 @@ import {
   ArrowUpDown,
   RotateCcw,
   Copy,
-  Check,
-  Hash
+  Check
 } from 'lucide-react';
 
+const LIMIT = 20;
+const SORTS: Record<string, { sortBy: string; sortOrder: string }> = {
+  LATEST: { sortBy: 'posted_at', sortOrder: 'DESC' },
+  OLDEST: { sortBy: 'posted_at', sortOrder: 'ASC' },
+  SALARY_HIGH_LOW: { sortBy: 'salary_max', sortOrder: 'DESC' },
+  SALARY_LOW_HIGH: { sortBy: 'salary_min', sortOrder: 'ASC' },
+};
+const STATUS_FILTERS: Record<string, string> = {
+  PENDING_REVIEW: 'Pending Review',
+  RESUBMITTED: 'Resubmitted Corrections',
+  APPROVED: 'Approved / Live',
+  REJECTED: 'Rejected',
+  CLOSED: 'Closed (filled or expired)',
+  UNPUBLISHED: 'Unpublished',
+};
+const DATE_FILTERS: Record<string, string> = { TODAY: 'Submitted Today', LAST_7_DAYS: 'Last 7 Days', LAST_30_DAYS: 'Last 30 Days' };
+
+// The server refuses these for a job that is closed, unpublished or deleted
+const canApprove = (job: any) => ['PENDING_REVIEW', 'REJECTED'].includes(getJobStatus(job));
+const canReject = (job: any) => ['PENDING_REVIEW', 'APPROVED'].includes(getJobStatus(job));
+
 export const JobApprovalPage: React.FC = () => {
-  const [jobs, setJobs] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
   const [selectedJob, setSelectedJob] = useState<any>(null);
   const [copiedJobId, setCopiedJobId] = useState<string | null>(null);
   const [detailsModalOpen, setDetailsModalOpen] = useState(false);
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
 
-  const handleCopyJobId = (id: string) => {
-    if (!id) return;
-    navigator.clipboard.writeText(id);
+  const handleCopyJobId = async (id: string) => {
+    if (!id || !(await copyToClipboard(id))) return;
     setCopiedJobId(id);
     showToast('Job ID copied to clipboard! 📋', 'success');
     setTimeout(() => setCopiedJobId(null), 2500);
@@ -61,26 +82,9 @@ export const JobApprovalPage: React.FC = () => {
   const [actionLoading, setActionLoading] = useState(false);
 
   // Approval Queue Mode Switcher State
-  const [queueEnabled, setQueueEnabled] = useState(true);
   const [toggleModalOpen, setToggleModalOpen] = useState(false);
   const [pendingToggleValue, setPendingToggleValue] = useState(true);
   const [toggleUpdating, setToggleUpdating] = useState(false);
-
-  // Queue Real-time Stats State
-  const [queueStats, setQueueStats] = useState<{
-    total: number;
-    pending: number;
-    approved: number;
-    rejected: number;
-    today: number;
-  }>({
-    total: 0,
-    pending: 0,
-    approved: 0,
-    rejected: 0,
-    today: 0
-  });
-  const [statsLoading, setStatsLoading] = useState(false);
 
   // Search, Filters & Sorting State
   const [searchTerm, setSearchTerm] = useState('');
@@ -89,14 +93,16 @@ export const JobApprovalPage: React.FC = () => {
   const [jobTypeFilter, setJobTypeFilter] = useState('ALL');
   const [dateFilter, setDateFilter] = useState('ALL');
   const [employerFilter, setEmployerFilter] = useState('ALL');
-  const [sortBy, setSortBy] = useState('LATEST'); // 'LATEST' | 'OLDEST' | 'SALARY_HIGH_LOW' | 'SALARY_LOW_HIGH'
+  const [sortBy, setSortBy] = useState('LATEST'); // One of SORTS
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState('');
 
   const { showToast } = useToast();
 
   const getWaitingHours = (dateStr: string | null | undefined): string => {
-    if (!dateStr) return '0 hrs';
+    if (!dateStr) return '—';
     const dateMs = new Date(dateStr).getTime();
-    if (isNaN(dateMs)) return '0 hrs';
+    if (isNaN(dateMs)) return '—';
     const diffMs = Math.max(0, Date.now() - dateMs);
     const totalHours = Math.floor(diffMs / (1000 * 60 * 60));
     if (totalHours < 1) {
@@ -111,68 +117,34 @@ export const JobApprovalPage: React.FC = () => {
     return `${totalHours} hrs`;
   };
 
-  const fetchQueueStats = async () => {
-    try {
-      setStatsLoading(true);
-      const res = await AdminApiService.getJobStats();
-      if (res) {
-        setQueueStats({
-          total: Number(res.total || 0),
-          pending: Number(res.pending || 0),
-          approved: Number(res.approved || 0),
-          rejected: Number(res.rejected || 0),
-          today: Number(res.today || 0)
-        });
-      }
-    } catch (err) {
-      console.warn('Failed to fetch queue stats', err);
-    } finally {
-      setStatsLoading(false);
-    }
+  // Asks the server once the typing pauses
+  useEffect(() => {
+    const timer = setTimeout(() => setSearch(searchTerm.trim()), 400);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+  const filterKey = [search, statusFilter, industryFilter, jobTypeFilter, dateFilter, employerFilter, sortBy].join('|');
+  useEffect(() => setPage(1), [filterKey]);
+
+  const chosen = (value: string) => (value === 'ALL' ? '' : value);
+  const query = {
+    search, page, limit: LIMIT, status: statusFilter, industry: chosen(industryFilter), jobType: chosen(jobTypeFilter),
+    posted: chosen(dateFilter), employer: chosen(employerFilter), ...SORTS[sortBy],
   };
+  const list = useLiveData<any>(() => AdminApiService.getJobs(query), JSON.stringify(query));
+  const jobs: any[] = list.data?.data || [];
+  const stats = useLiveData(() => AdminApiService.getJobStats(), 'stats');
+  const settings = useLiveData<Record<string, string>>(() => AdminApiService.getSettings(), 'settings');
+  const options = useLiveData(() => AdminApiService.getJobFilters(), 'filters', { everyMs: 60_000 });
+  // null until the server has said which it is
+  const queueEnabled = settings.data ? settings.data.job_approval_toggle !== 'false' : null;
+  const count = (value?: number) => (value === undefined ? '—' : formatNumber(value));
 
-  const fetchPendingJobs = async () => {
-    try {
-      setLoading(true);
-      const res = await AdminApiService.getPendingJobs({ status: 'ALL', limit: 200 });
-      const jobList = Array.isArray(res) ? res : (Array.isArray(res?.data) ? res.data : []);
-      setJobs(jobList);
-    } catch (err: any) {
-      showToast(err.message || 'Failed to fetch jobs', 'error');
-    } finally {
-      setLoading(false);
-    }
+  const reloadAll = () => {
+    list.reload();
+    stats.reload();
+    options.reload();
+    window.dispatchEvent(new CustomEvent('jobs-count-updated'));
   };
-
-  const fetchSettings = async () => {
-    try {
-      const res = await AdminApiService.getSettings();
-      if (res) {
-        setQueueEnabled(res.job_approval_toggle !== 'false' && res.job_approval_required !== 'false');
-      }
-    } catch (err) {
-      console.warn('Could not fetch settings in JobApprovalPage', err);
-    }
-  };
-
-  // Unique filter option extractors
-  const uniqueIndustries = useMemo(() => {
-    const set = new Set<string>();
-    jobs.forEach(j => {
-      if (j.industry) set.add(j.industry);
-      if (j.trade) set.add(j.trade);
-    });
-    return Array.from(set).filter(Boolean).sort();
-  }, [jobs]);
-
-  const uniqueEmployers = useMemo(() => {
-    const map = new Map<string, string>();
-    jobs.forEach(j => {
-      const name = j.employer_name || (j.company && j.company !== 'na' ? j.company : '');
-      if (name) map.set(name, name);
-    });
-    return Array.from(map.values()).sort();
-  }, [jobs]);
 
   const handleClearFilters = () => {
     setSearchTerm('');
@@ -182,6 +154,7 @@ export const JobApprovalPage: React.FC = () => {
     setDateFilter('ALL');
     setEmployerFilter('ALL');
     setSortBy('LATEST');
+    setPage(1);
   };
 
   const isFiltered = searchTerm.trim() !== '' ||
@@ -192,132 +165,13 @@ export const JobApprovalPage: React.FC = () => {
     employerFilter !== 'ALL' ||
     sortBy !== 'LATEST';
 
-  const filteredAndSortedJobs = useMemo(() => {
-    return jobs.filter(job => {
-      // 1. Search Query
-      if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
-        const matchesTitle = job.title?.toLowerCase().includes(q);
-        const matchesCompany = job.company?.toLowerCase().includes(q);
-        const matchesEmployer = job.employer_name?.toLowerCase().includes(q);
-        const matchesEmail = job.employer_email?.toLowerCase().includes(q);
-        const matchesLoc = job.location?.toLowerCase().includes(q) || job.midc_zone?.toLowerCase().includes(q);
-        const matchesTrade = job.trade?.toLowerCase().includes(q) || job.industry?.toLowerCase().includes(q);
-        if (!matchesTitle && !matchesCompany && !matchesEmployer && !matchesEmail && !matchesLoc && !matchesTrade) {
-          return false;
-        }
-      }
-
-      // 2. Status Filter
-      if (statusFilter !== 'ALL') {
-        const st = (job.status || '').toUpperCase();
-        if (statusFilter === 'RESUBMITTED') {
-          if (!job.reject_reason && !job.rejectReason) return false;
-        } else if (statusFilter === 'PENDING_REVIEW') {
-          if (!['PENDING_REVIEW', 'PENDING', 'PENDING_APPROVAL', 'IN_REVIEW', 'UNDER_APPROVAL', 'DRAFT'].includes(st)) return false;
-        } else if (statusFilter === 'APPROVED') {
-          if (!['APPROVED', 'ACTIVE'].includes(st)) return false;
-        } else if (statusFilter === 'REJECTED') {
-          if (!['REJECTED', 'CLOSED'].includes(st)) return false;
-        }
-      }
-
-      // 3. Industry / Trade Filter
-      if (industryFilter !== 'ALL') {
-        if (job.industry !== industryFilter && job.trade !== industryFilter) return false;
-      }
-
-      // 4. Job Type Filter
-      if (jobTypeFilter !== 'ALL') {
-        if ((job.job_type || '').toLowerCase() !== jobTypeFilter.toLowerCase()) return false;
-      }
-
-      // 5. Date Filter
-      if (dateFilter !== 'ALL') {
-        const jobDateMs = new Date(job.posted_at || job.created_at || (job as any).postedAt).getTime();
-        const now = Date.now();
-        if (dateFilter === 'TODAY') {
-          const todayStart = new Date().setHours(0, 0, 0, 0);
-          if (jobDateMs < todayStart) return false;
-        } else if (dateFilter === 'LAST_7_DAYS') {
-          if (now - jobDateMs > 7 * 24 * 60 * 60 * 1000) return false;
-        } else if (dateFilter === 'LAST_30_DAYS') {
-          if (now - jobDateMs > 30 * 24 * 60 * 60 * 1000) return false;
-        }
-      }
-
-      // 6. Employer Filter
-      if (employerFilter !== 'ALL') {
-        const empName = job.employer_name || job.company;
-        if (empName !== employerFilter) return false;
-      }
-
-      return true;
-    }).sort((a, b) => {
-      if (sortBy === 'SALARY_HIGH_LOW') {
-        const salA = Number(a.salary_max) || Number(a.salary_min) || 0;
-        const salB = Number(b.salary_max) || Number(b.salary_min) || 0;
-        return salB - salA;
-      }
-      if (sortBy === 'SALARY_LOW_HIGH') {
-        const salA = Number(a.salary_min) || Number(a.salary_max) || 0;
-        const salB = Number(b.salary_min) || Number(b.salary_max) || 0;
-        return salA - salB;
-      }
-      if (sortBy === 'OLDEST') {
-        const dateA = new Date(a.posted_at || a.created_at || (a as any).postedAt).getTime() || 0;
-        const dateB = new Date(b.posted_at || b.created_at || (b as any).postedAt).getTime() || 0;
-        return dateA - dateB;
-      }
-      // Default: 'LATEST'
-      const dateA = new Date(a.posted_at || a.created_at || (a as any).postedAt).getTime() || 0;
-      const dateB = new Date(b.posted_at || b.created_at || (b as any).postedAt).getTime() || 0;
-      return dateB - dateA;
-    });
-  }, [jobs, searchTerm, statusFilter, industryFilter, jobTypeFilter, dateFilter, employerFilter, sortBy]);
-
-  // Derived real-time queue stats
-  const liveStats = useMemo(() => {
-    const pendingCount = jobs.filter(j => {
-      const s = (j.status || '').toUpperCase();
-      return ['PENDING_REVIEW', 'PENDING', 'PENDING_APPROVAL', 'IN_REVIEW', 'UNDER_APPROVAL', 'DRAFT'].includes(s);
-    }).length;
-    const approvedCount = jobs.filter(j => {
-      const s = (j.status || '').toUpperCase();
-      return ['APPROVED', 'ACTIVE'].includes(s);
-    }).length;
-    const rejectedCount = jobs.filter(j => {
-      const s = (j.status || '').toUpperCase();
-      return ['REJECTED', 'CLOSED'].includes(s);
-    }).length;
-    const todayStart = new Date().setHours(0, 0, 0, 0);
-    const todayCount = jobs.filter(j => {
-      const ms = new Date(j.posted_at || j.created_at || (j as any).postedAt).getTime();
-      return ms >= todayStart;
-    }).length;
-
-    return {
-      pending: queueStats.pending !== undefined && queueStats.total > 0 ? queueStats.pending : pendingCount,
-      approved: queueStats.approved !== undefined && queueStats.total > 0 ? queueStats.approved : approvedCount,
-      rejected: queueStats.rejected !== undefined && queueStats.total > 0 ? queueStats.rejected : rejectedCount,
-      today: queueStats.today !== undefined && queueStats.total > 0 ? queueStats.today : todayCount,
-      total: queueStats.total || jobs.length
-    };
-  }, [jobs, queueStats]);
-
-  useEffect(() => {
-    fetchPendingJobs();
-    fetchQueueStats();
-    fetchSettings();
-  }, []);
-
   const handleOpenDetails = async (jobId: string) => {
     try {
       const details = await AdminApiService.getJob(jobId);
       setSelectedJob(details);
       setDetailsModalOpen(true);
     } catch (err: any) {
-      showToast('Failed to fetch job details', 'error');
+      showToast(err.message || 'Failed to fetch job details', 'error');
     }
   };
 
@@ -335,8 +189,7 @@ export const JobApprovalPage: React.FC = () => {
       setApproveModalOpen(false);
       setDetailsModalOpen(false);
       setJobToApprove(null);
-      fetchPendingJobs();
-      fetchQueueStats();
+      reloadAll();
     } catch (err: any) {
       showToast(err.message || 'Failed to approve job', 'error');
     } finally {
@@ -362,8 +215,7 @@ export const JobApprovalPage: React.FC = () => {
       showToast('Job listing rejected. Employer will be notified.', 'info');
       setRejectModalOpen(false);
       setDetailsModalOpen(false);
-      fetchPendingJobs();
-      fetchQueueStats();
+      reloadAll();
     } catch (err: any) {
       showToast(err.message || 'Failed to reject job', 'error');
     } finally {
@@ -372,7 +224,7 @@ export const JobApprovalPage: React.FC = () => {
   };
 
   const handleToggleClick = (targetVal: boolean) => {
-    if (targetVal === queueEnabled) return;
+    if (queueEnabled === null || targetVal === queueEnabled) return;
     setPendingToggleValue(targetVal);
     setToggleModalOpen(true);
   };
@@ -384,7 +236,7 @@ export const JobApprovalPage: React.FC = () => {
       await AdminApiService.updateSettings({
         job_approval_toggle: newToggleStr
       });
-      setQueueEnabled(pendingToggleValue);
+      await settings.reload();
       setToggleModalOpen(false);
       window.dispatchEvent(new CustomEvent('settings-updated', { detail: { job_approval_toggle: newToggleStr } }));
 
@@ -432,10 +284,10 @@ export const JobApprovalPage: React.FC = () => {
                   backgroundColor: queueEnabled ? '#16A34A' : '#DC2626'
                 }}
               />
-              {queueEnabled ? 'QUEUE: ACTIVE' : 'QUEUE: BYPASS (DIRECT LIVE)'}
+              {queueEnabled === null ? (settings.error ? 'QUEUE: COULD NOT BE LOADED' : 'QUEUE: LOADING') : queueEnabled ? 'QUEUE: ACTIVE' : 'QUEUE: BYPASS (DIRECT LIVE)'}
             </span>
             <span style={{ fontSize: '12px', color: '#64748B', fontWeight: '600' }}>
-              ({liveStats.pending} pending review)
+              ({count(stats.data?.pending)} pending review)
             </span>
           </div>
           <p style={{ color: 'var(--text-secondary)', fontSize: '12.5px', margin: '4px 0 0 0' }}>
@@ -484,8 +336,8 @@ export const JobApprovalPage: React.FC = () => {
                 padding: '6px 12px',
                 borderRadius: '6px',
                 border: 'none',
-                backgroundColor: !queueEnabled ? '#D97706' : 'transparent',
-                color: !queueEnabled ? '#FFFFFF' : '#64748B',
+                backgroundColor: queueEnabled === false ? '#D97706' : 'transparent',
+                color: queueEnabled === false ? '#FFFFFF' : '#64748B',
                 fontSize: '12px',
                 fontWeight: '700',
                 cursor: 'pointer',
@@ -551,19 +403,19 @@ export const JobApprovalPage: React.FC = () => {
           </div>
           <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
             <span style={{ fontSize: '26px', fontWeight: '800', color: '#0F172A', lineHeight: 1 }}>
-              {formatNumber(liveStats.pending)}
+              {count(stats.data?.pending)}
             </span>
             <span
               style={{
                 fontSize: '11px',
                 fontWeight: '700',
-                color: liveStats.pending > 0 ? '#D97706' : '#15803D',
-                backgroundColor: liveStats.pending > 0 ? '#FEF3C7' : '#DCFCE7',
+                color: stats.data?.pending ? '#D97706' : '#15803D',
+                backgroundColor: stats.data?.pending ? '#FEF3C7' : '#DCFCE7',
                 padding: '2px 8px',
                 borderRadius: '4px'
               }}
             >
-              {liveStats.pending > 0 ? 'Requires Action' : 'All Clear'}
+              {!stats.data ? (stats.error ? 'Could not be loaded' : 'Loading') : stats.data.pending > 0 ? 'Requires Action' : 'All Clear'}
             </span>
           </div>
           {statusFilter === 'PENDING_REVIEW' && (
@@ -611,7 +463,7 @@ export const JobApprovalPage: React.FC = () => {
           </div>
           <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
             <span style={{ fontSize: '26px', fontWeight: '800', color: '#0F172A', lineHeight: 1 }}>
-              {formatNumber(liveStats.approved)}
+              {count(stats.data?.approved)}
             </span>
             <span
               style={{
@@ -671,7 +523,7 @@ export const JobApprovalPage: React.FC = () => {
           </div>
           <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
             <span style={{ fontSize: '26px', fontWeight: '800', color: '#0F172A', lineHeight: 1 }}>
-              {formatNumber(liveStats.rejected)}
+              {count(stats.data?.rejected)}
             </span>
             <span
               style={{
@@ -731,7 +583,7 @@ export const JobApprovalPage: React.FC = () => {
           </div>
           <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
             <span style={{ fontSize: '26px', fontWeight: '800', color: '#0F172A', lineHeight: 1 }}>
-              {formatNumber(liveStats.today)}
+              {count(stats.data?.today)}
             </span>
             <span
               style={{
@@ -743,7 +595,7 @@ export const JobApprovalPage: React.FC = () => {
                 borderRadius: '4px'
               }}
             >
-              Past 24 Hours
+              Since Midnight
             </span>
           </div>
           {dateFilter === 'TODAY' && (
@@ -755,7 +607,7 @@ export const JobApprovalPage: React.FC = () => {
       </div>
 
       {/* Search, Filters & Sorting Toolbar */}
-      {!loading && jobs.length > 0 && (
+      {(
         <div className="admin-card" style={{ marginBottom: '20px', padding: '16px' }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             
@@ -775,7 +627,7 @@ export const JobApprovalPage: React.FC = () => {
                 />
                 <input
                   type="text"
-                  placeholder="Search by job title, company, employer, location..."
+                  placeholder="Search by job title, ID, company, employer, location..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   style={{
@@ -875,10 +727,7 @@ export const JobApprovalPage: React.FC = () => {
                   style={{ width: '100%', padding: '7px 10px', fontSize: '12.5px' }}
                 >
                   <option value="ALL">All Statuses</option>
-                  <option value="PENDING_REVIEW">Pending Review</option>
-                  <option value="RESUBMITTED">Resubmitted Corrections</option>
-                  <option value="APPROVED">Approved / Live</option>
-                  <option value="REJECTED">Rejected</option>
+                  {Object.entries(STATUS_FILTERS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 </select>
               </div>
 
@@ -894,7 +743,7 @@ export const JobApprovalPage: React.FC = () => {
                   style={{ width: '100%', padding: '7px 10px', fontSize: '12.5px' }}
                 >
                   <option value="ALL">All Industries</option>
-                  {uniqueIndustries.map((ind) => (
+                  {(options.data?.industries || []).map((ind) => (
                     <option key={ind} value={ind}>{ind}</option>
                   ))}
                 </select>
@@ -912,11 +761,9 @@ export const JobApprovalPage: React.FC = () => {
                   style={{ width: '100%', padding: '7px 10px', fontSize: '12.5px' }}
                 >
                   <option value="ALL">All Job Types</option>
-                  <option value="full-time">Full-time</option>
-                  <option value="part-time">Part-time</option>
-                  <option value="contract">Contract</option>
-                  <option value="internship">Internship</option>
-                  <option value="daily wage">Daily Wage</option>
+                  {(options.data?.jobTypes || []).map((type) => (
+                    <option key={type} value={type}>{type}</option>
+                  ))}
                 </select>
               </div>
 
@@ -932,9 +779,7 @@ export const JobApprovalPage: React.FC = () => {
                   style={{ width: '100%', padding: '7px 10px', fontSize: '12.5px' }}
                 >
                   <option value="ALL">All Time</option>
-                  <option value="TODAY">Submitted Today</option>
-                  <option value="LAST_7_DAYS">Last 7 Days</option>
-                  <option value="LAST_30_DAYS">Last 30 Days</option>
+                  {Object.entries(DATE_FILTERS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 </select>
               </div>
 
@@ -950,7 +795,7 @@ export const JobApprovalPage: React.FC = () => {
                   style={{ width: '100%', padding: '7px 10px', fontSize: '12.5px' }}
                 >
                   <option value="ALL">All Employers</option>
-                  {uniqueEmployers.map((emp) => (
+                  {(options.data?.employers || []).map((emp) => (
                     <option key={emp} value={emp}>{emp}</option>
                   ))}
                 </select>
@@ -960,7 +805,7 @@ export const JobApprovalPage: React.FC = () => {
             {/* Active Filter Indicators & Results Count */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', paddingTop: '4px', fontSize: '12px', color: 'var(--text-secondary)' }}>
               <div>
-                Showing <strong style={{ color: 'var(--text-primary)' }}>{filteredAndSortedJobs.length}</strong> of <strong style={{ color: 'var(--text-primary)' }}>{jobs.length}</strong> postings
+                Showing <strong style={{ color: 'var(--text-primary)' }}>{jobs.length}</strong> of <strong style={{ color: 'var(--text-primary)' }}>{count(list.data?.total)}</strong> postings
                 {isFiltered && <span style={{ marginLeft: '6px', color: 'var(--primary)', fontWeight: '600' }}>(Filtered)</span>}
               </div>
 
@@ -974,7 +819,7 @@ export const JobApprovalPage: React.FC = () => {
                   )}
                   {statusFilter !== 'ALL' && (
                     <span style={{ background: '#EFF6FF', color: '#1D4ED8', padding: '2px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                      Status: {statusFilter}
+                      Status: {STATUS_FILTERS[statusFilter]}
                       <X size={11} style={{ cursor: 'pointer' }} onClick={() => setStatusFilter('ALL')} />
                     </span>
                   )}
@@ -992,7 +837,7 @@ export const JobApprovalPage: React.FC = () => {
                   )}
                   {dateFilter !== 'ALL' && (
                     <span style={{ background: '#EFF6FF', color: '#1D4ED8', padding: '2px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                      Date: {dateFilter}
+                      Date: {DATE_FILTERS[dateFilter]}
                       <X size={11} style={{ cursor: 'pointer' }} onClick={() => setDateFilter('ALL')} />
                     </span>
                   )}
@@ -1010,32 +855,29 @@ export const JobApprovalPage: React.FC = () => {
         </div>
       )}
 
-      {loading ? (
+      {list.loading ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           {Array.from({ length: 3 }).map((_, i) => (
             <div key={i} style={{ height: '180px', background: '#e2e8f0', borderRadius: '8px', animation: 'pulse 1.5s infinite' }}></div>
           ))}
         </div>
+      ) : !list.data ? (
+        <div className="admin-card"><LoadError message={list.error || ''} onRetry={list.reload} /></div>
       ) : jobs.length === 0 ? (
         <div className="admin-card" style={{ padding: '60px 24px', textAlign: 'center' }}>
-          <div style={{ fontSize: '48px', marginBottom: '16px' }}>🎉</div>
-          <h3 style={{ fontSize: '18px', fontWeight: '700', color: 'var(--text-primary)' }}>Queue is empty!</h3>
-          <p style={{ color: 'var(--text-secondary)', marginTop: '4px' }}>All newly posted jobs have been reviewed.</p>
-        </div>
-      ) : filteredAndSortedJobs.length === 0 ? (
-        <div className="admin-card" style={{ padding: '48px 24px', textAlign: 'center' }}>
-          <div style={{ fontSize: '36px', marginBottom: '12px' }}>🔍</div>
-          <h3 style={{ fontSize: '17px', fontWeight: '700', color: 'var(--text-primary)' }}>No postings match the filters</h3>
-          <p style={{ color: 'var(--text-secondary)', fontSize: '13px', marginTop: '4px', marginBottom: '16px' }}>
-            No job approvals match your selected search query or filters.
-          </p>
-          <button type="button" className="btn btn-outline" style={{ fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' }} onClick={handleClearFilters}>
-            <RotateCcw size={14} /> Clear All Filters
-          </button>
+          <h3 style={{ fontSize: '18px', fontWeight: '700', color: 'var(--text-primary)', margin: '0 0 6px 0' }}>
+            {isFiltered ? 'No postings match the filters' : 'No jobs have been posted yet'}
+          </h3>
+          {isFiltered && (
+            <button type="button" className="btn btn-outline" onClick={handleClearFilters} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginTop: '10px' }}>
+              <RotateCcw size={14} /> Clear All Filters
+            </button>
+          )}
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          {filteredAndSortedJobs.map((job) => (
+          {list.error && <LoadError stale message={list.error} onRetry={list.reload} />}
+          {jobs.map((job) => (
             <div className="admin-card" key={job.id} style={{ margin: 0, padding: '20px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>
                 <div style={{ display: 'flex', gap: '16px', alignItems: 'flex-start', flex: 1, minWidth: '280px' }}>
@@ -1051,20 +893,25 @@ export const JobApprovalPage: React.FC = () => {
                     {/* Status & Waiting Duration Badges */}
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px', flexWrap: 'wrap' }}>
                       {(() => {
-                        const st = (job.status || 'PENDING_REVIEW').toUpperCase();
-                        const isAppr = ['APPROVED', 'ACTIVE'].includes(st);
-                        const isRej = ['REJECTED', 'CLOSED'].includes(st);
-                        if (isAppr) {
+                        const status = getJobStatus(job);
+                        if (status === 'APPROVED') {
                           return (
                             <span className="status-badge" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: '#DCFCE7', color: '#15803D', border: '1px solid #86EFAC', fontWeight: '700' }}>
                               <CheckCircle2 size={12} /> APPROVED / LIVE
                             </span>
                           );
                         }
-                        if (isRej) {
+                        if (status === 'REJECTED') {
                           return (
                             <span className="status-badge" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: '#FEE2E2', color: '#DC2626', border: '1px solid #FECACA', fontWeight: '700' }}>
                               <XCircle size={12} /> REJECTED
+                            </span>
+                          );
+                        }
+                        if (status !== 'PENDING_REVIEW') {
+                          return (
+                            <span className="status-badge" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: '#F1F5F9', color: '#475569', border: '1px solid #CBD5E1', fontWeight: '700' }}>
+                              {JOB_STATUS_LABELS[status].toUpperCase()}
                             </span>
                           );
                         }
@@ -1074,9 +921,18 @@ export const JobApprovalPage: React.FC = () => {
                           </span>
                         );
                       })()}
+
+                      <button
+                        type="button"
+                        title="Copy this request's ID"
+                        onClick={() => handleCopyJobId(job.id)}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '3px 8px', borderRadius: '6px', background: '#F1F5F9', color: '#334155', border: '1px solid #CBD5E1', fontSize: '11px', fontFamily: 'monospace', fontWeight: '700', cursor: 'pointer', overflowWrap: 'anywhere', textAlign: 'left' }}
+                      >
+                        ID: {job.id} {copiedJobId === job.id ? <Check size={12} /> : <Copy size={12} />}
+                      </button>
                       
                       {/* Waiting for approval duration */}
-                      {['PENDING_REVIEW', 'PENDING', 'PENDING_APPROVAL', 'IN_REVIEW', 'UNDER_APPROVAL', 'DRAFT'].includes((job.status || '').toUpperCase()) && (
+                      {getJobStatus(job) === 'PENDING_REVIEW' && (
                         <span style={{
                           padding: '3px 9px',
                           borderRadius: '6px',
@@ -1090,11 +946,11 @@ export const JobApprovalPage: React.FC = () => {
                           gap: '4px'
                         }}>
                           <Clock size={12} style={{ color: '#D97706' }} />
-                          Waiting for approval: {getWaitingHours(job.posted_at || job.created_at || (job as any).postedAt)}
+                          Waiting for approval: {getWaitingHours(job.posted_at || job.created_at)}
                         </span>
                       )}
 
-                      {(job.reject_reason || job.rejectReason) && (
+                      {job.reject_reason && getJobStatus(job) === 'PENDING_REVIEW' && (
                         <span style={{ padding: '3px 8px', borderRadius: '6px', background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', fontSize: '11px', fontWeight: '700', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                           ⚡ Resubmitted after correction
                         </span>
@@ -1118,7 +974,7 @@ export const JobApprovalPage: React.FC = () => {
                         fontSize: '12px'
                       }}>
                         <UserCheck size={13} style={{ color: '#2563eb' }} />
-                        Submitted by: {job.employer_name || (job.company && job.company !== 'na' ? job.company : 'Employer')}
+                        Submitted by: {job.employer_name || (job.company && job.company !== 'na' ? job.company : '—')}
                       </span>
 
                       {job.company && job.company !== 'na' && (
@@ -1130,7 +986,7 @@ export const JobApprovalPage: React.FC = () => {
 
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--text-secondary)' }}>
                         <MapPin size={13} style={{ color: '#2563eb' }} />
-                        {job.location} ({job.midc_zone || 'General'})
+                        {job.location || '—'}{job.midc_zone ? ` (${job.midc_zone})` : ''}
                       </span>
 
                       {job.employer_email && (
@@ -1145,9 +1001,9 @@ export const JobApprovalPage: React.FC = () => {
                       )}
                     </div>
 
-                    {(job.reject_reason || job.rejectReason) && (
+                    {job.reject_reason && (
                       <div style={{ fontSize: '12px', background: '#fffbe5', border: '1px solid #fde68a', color: '#92400e', padding: '6px 10px', borderRadius: '6px', marginTop: '8px', fontWeight: '600' }}>
-                        ⚠️ <strong>Previous Admin Note:</strong> "{job.reject_reason || job.rejectReason}"
+                        ⚠️ <strong>{getJobStatus(job) === 'REJECTED' ? 'Reason for rejection' : 'Previous Admin Note'}:</strong> "{job.reject_reason}"
                       </div>
                     )}
 
@@ -1155,20 +1011,20 @@ export const JobApprovalPage: React.FC = () => {
                     <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', marginTop: '12px', fontSize: '13px', color: 'var(--text-secondary)' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <IndianRupee size={14} style={{ color: '#2563eb' }} />
-                        <strong>Salary:</strong>&nbsp;{formatSalaryRange(job.salary_min, job.salary_max)}{((Number(job.salary_min) || 0) > 0 || (Number(job.salary_max) || 0) > 0) ? ' / month' : ''}
+                        <strong>Salary:</strong>&nbsp;{showSalary(job)}
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <GraduationCap size={14} style={{ color: '#2563eb' }} />
-                        <strong>Exp:</strong>&nbsp;{((job as any).experience_required === false || (job.min_experience === 0 && (job.max_experience === 0 || !job.max_experience))) ? 'Fresher' : `${job.min_experience} - ${job.max_experience} Yrs`}
+                        <strong>Exp:</strong>&nbsp;{showExperience(job)}
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <Users size={14} style={{ color: '#2563eb' }} />
-                        <strong>Vacancies:</strong>&nbsp;{job.openings} openings
+                        <strong>Vacancies:</strong>&nbsp;{job.openings ?? '—'}
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <Clock size={14} style={{ color: '#D97706' }} />
-                        <strong>Waiting:</strong>&nbsp;<span style={{ color: '#B45309', fontWeight: '700' }}>{getWaitingHours(job.posted_at || job.created_at || (job as any).postedAt)}</span>
-                        <span style={{ color: '#94A3B8', fontSize: '11.5px', marginLeft: '3px' }}>({formatDate(job.posted_at || job.postedAt)})</span>
+                        <strong>{getJobStatus(job) === 'PENDING_REVIEW' ? 'Waiting' : 'Posted'}:</strong>&nbsp;<span style={{ color: '#B45309', fontWeight: '700' }}>{getJobStatus(job) === 'PENDING_REVIEW' ? getWaitingHours(job.posted_at || job.created_at) : showDate(job.posted_at || job.created_at)}</span>
+                        {getJobStatus(job) === 'PENDING_REVIEW' && <span style={{ color: '#94A3B8', fontSize: '11.5px', marginLeft: '3px' }}>({showDate(job.posted_at || job.created_at)})</span>}
                       </div>
                     </div>
                   </div>
@@ -1179,16 +1035,20 @@ export const JobApprovalPage: React.FC = () => {
                     <Eye size={14} /> View Details
                   </button>
                   <div style={{ display: 'flex', gap: '8px' }}>
-                    {['APPROVED', 'ACTIVE'].includes((job.status || '').toUpperCase()) ? (
+                    {getJobStatus(job) === 'APPROVED' ? (
                       <button className="btn" disabled style={{ padding: '8px 12px', fontSize: '13px', flex: 1, background: '#DCFCE7', color: '#15803D', border: '1px solid #86EFAC', cursor: 'default', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '4px', fontWeight: '700' }}>
                         <CheckCircle2 size={14} /> Approved
                       </button>
-                    ) : (
+                    ) : canApprove(job) && (
                       <button className="btn btn-primary" style={{ padding: '8px 12px', fontSize: '13px', flex: 1, background: 'var(--success)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }} onClick={() => handleApproveClick(job)}>
                         <CheckCircle2 size={14} /> Approve
                       </button>
                     )}
-                    {['REJECTED', 'CLOSED'].includes((job.status || '').toUpperCase()) ? (
+                    {['CLOSED', 'UNPUBLISHED', 'DELETED'].includes(getJobStatus(job)) ? (
+                      <button className="btn" disabled style={{ padding: '8px 12px', fontSize: '13px', flex: 1, background: '#F1F5F9', color: '#475569', border: '1px solid #CBD5E1', cursor: 'default', fontWeight: '700' }}>
+                        {JOB_STATUS_LABELS[getJobStatus(job)]}
+                      </button>
+                    ) : getJobStatus(job) === 'REJECTED' ? (
                       <button className="btn" disabled style={{ padding: '8px 12px', fontSize: '13px', flex: 1, background: '#FEE2E2', color: '#DC2626', border: '1px solid #FECACA', cursor: 'default', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '4px', fontWeight: '700' }}>
                         <XCircle size={14} /> Rejected
                       </button>
@@ -1202,6 +1062,9 @@ export const JobApprovalPage: React.FC = () => {
               </div>
             </div>
           ))}
+          <div className="admin-card">
+            <TablePager shown={jobs.length} total={list.data.total} what="jobs" page={page} limit={LIMIT} onPage={setPage} />
+          </div>
         </div>
       )}
 
@@ -1214,9 +1077,6 @@ export const JobApprovalPage: React.FC = () => {
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                   <h2 className="drawer-title" style={{ fontSize: '18px', fontWeight: '800', color: '#0f172a', margin: 0 }}>Review Job Posting</h2>
-                  <span style={{ fontSize: '11.5px', fontWeight: '700', fontFamily: 'monospace', background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', padding: '2px 8px', borderRadius: '5px' }}>
-                    ID: {selectedJob.id}
-                  </span>
                 </div>
                 <p style={{ margin: '2px 0 0 0', fontSize: '12.5px', color: '#64748b' }}>Verify posting details before publishing to live website</p>
               </div>
@@ -1225,7 +1085,7 @@ export const JobApprovalPage: React.FC = () => {
               </button>
             </div>
             
-            <div className="drawer-body" style={{ padding: '24px', maxHeight: '72vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '18px' }}>
+            <div className="drawer-body" style={{ padding: '24px', minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '18px' }}>
               {/* Job Title & Recruiter Header Card */}
               <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px', display: 'flex', gap: '16px', alignItems: 'flex-start' }}>
                 <CompanyDefaultLogo 
@@ -1235,7 +1095,7 @@ export const JobApprovalPage: React.FC = () => {
                   borderRadius="10px"
                 />
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '8px', marginBottom: '6px' }}>
                     <h3 style={{ fontSize: '19px', fontWeight: '800', color: '#0f172a', margin: 0, lineHeight: 1.3 }}>{selectedJob.title}</h3>
                     <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#ffffff', border: '1px solid #cbd5e1', padding: '3px 8px', borderRadius: '6px', fontSize: '12px' }}>
                       <span style={{ color: '#64748b', fontWeight: '700', fontSize: '10.5px', letterSpacing: '0.4px', textTransform: 'uppercase' }}>Job ID:</span>
@@ -1259,7 +1119,7 @@ export const JobApprovalPage: React.FC = () => {
                     )}
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                       <UserCheck size={15} style={{ color: '#475569', flexShrink: 0 }} />
-                      <span><strong>Employer:</strong> {selectedJob.employer_name || 'Direct Recruiter'}</span>
+                      <span><strong>Employer:</strong> {selectedJob.employer_name || 'No employer account'}</span>
                       {selectedJob.employer_email && (
                         <span style={{ color: '#64748b', display: 'inline-flex', alignItems: 'center', gap: '4px', marginLeft: '6px' }}>
                           <Mail size={13} /> {selectedJob.employer_email}
@@ -1282,46 +1142,13 @@ export const JobApprovalPage: React.FC = () => {
                   Job Metadata
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 16px', fontSize: '13.5px' }}>
-                  {/* Job ID Row */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', gridColumn: 'span 2', background: '#f8fafc', padding: '10px 14px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
-                    <div style={{ width: '28px', height: '28px', borderRadius: '6px', background: '#eff6ff', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                      <Hash size={15} style={{ color: '#2563eb' }} />
-                    </div>
-                    <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                      <div>
-                        <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: '700', textTransform: 'uppercase' }}>Unique Job ID</span>
-                        <strong style={{ color: '#0f172a', fontFamily: 'monospace', fontSize: '13px', userSelect: 'all', wordBreak: 'break-all' }}>{selectedJob.id}</strong>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyJobId(selectedJob.id)}
-                        style={{
-                          background: copiedJobId === selectedJob.id ? '#dcfce7' : '#ffffff',
-                          border: copiedJobId === selectedJob.id ? '1px solid #86efac' : '1px solid #cbd5e1',
-                          borderRadius: '6px',
-                          padding: '4px 10px',
-                          fontSize: '12px',
-                          fontWeight: '600',
-                          color: copiedJobId === selectedJob.id ? '#15803d' : '#2563eb',
-                          cursor: 'pointer',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '5px'
-                        }}
-                        title="Copy Job ID to clipboard"
-                      >
-                        {copiedJobId === selectedJob.id ? <Check size={13} /> : <Copy size={13} />}
-                        <span>{copiedJobId === selectedJob.id ? 'Copied' : 'Copy ID'}</span>
-                      </button>
-                    </div>
-                  </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <div style={{ width: '28px', height: '28px', borderRadius: '6px', background: '#eff6ff', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                       <MapPin size={15} style={{ color: '#2563eb' }} />
                     </div>
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '11px' }}>MIDC Zone / Location</span>
-                      <strong style={{ color: '#0f172a' }}>{selectedJob.midc_zone || selectedJob.location || 'General'}</strong>
+                      <strong style={{ color: '#0f172a' }}>{selectedJob.midc_zone || selectedJob.location || '—'}</strong>
                     </div>
                   </div>
 
@@ -1331,7 +1158,7 @@ export const JobApprovalPage: React.FC = () => {
                     </div>
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '11px' }}>Trade / Role</span>
-                      <strong style={{ color: '#0f172a' }}>{selectedJob.trade || selectedJob.category || 'Standard'}</strong>
+                      <strong style={{ color: '#0f172a' }}>{selectedJob.trade || '—'}</strong>
                     </div>
                   </div>
 
@@ -1341,7 +1168,7 @@ export const JobApprovalPage: React.FC = () => {
                     </div>
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '11px' }}>Job Type</span>
-                      <strong style={{ color: '#0f172a' }}>{selectedJob.job_type || 'Full-time'}</strong>
+                      <strong style={{ color: '#0f172a' }}>{selectedJob.job_type || '—'}</strong>
                     </div>
                   </div>
 
@@ -1351,7 +1178,7 @@ export const JobApprovalPage: React.FC = () => {
                     </div>
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '11px' }}>Work Mode</span>
-                      <strong style={{ color: '#0f172a' }}>{selectedJob.work_mode || 'On-site'}</strong>
+                      <strong style={{ color: '#0f172a' }}>{selectedJob.work_mode || '—'}</strong>
                     </div>
                   </div>
 
@@ -1361,7 +1188,7 @@ export const JobApprovalPage: React.FC = () => {
                     </div>
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '11px' }}>Gender Preference</span>
-                      <strong style={{ color: '#0f172a' }}>{selectedJob.gender || 'Any'}</strong>
+                      <strong style={{ color: '#0f172a' }}>{selectedJob.gender || 'Not given'}</strong>
                     </div>
                   </div>
 
@@ -1371,7 +1198,7 @@ export const JobApprovalPage: React.FC = () => {
                     </div>
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '11px' }}>Vacancies</span>
-                      <strong style={{ color: '#0f172a' }}>{selectedJob.openings} openings</strong>
+                      <strong style={{ color: '#0f172a' }}>{selectedJob.openings ?? '—'}</strong>
                     </div>
                   </div>
                 </div>
@@ -1385,22 +1212,9 @@ export const JobApprovalPage: React.FC = () => {
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '16px', fontWeight: '800', color: '#1e3a8a', marginBottom: '12px' }}>
                   <IndianRupee size={20} style={{ color: '#2563eb' }} />
-                  <span>{formatSalaryRange(selectedJob.salary_min, selectedJob.salary_max)}{((Number(selectedJob.salary_min) || 0) > 0 || (Number(selectedJob.salary_max) || 0) > 0) ? ' per month' : ''}</span>
+                  <span>{showSalary(selectedJob)}</span>
                 </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', fontSize: '12.5px' }}>
-                  <span style={{ padding: '6px 12px', borderRadius: '8px', background: selectedJob.overtime ? '#dbeafe' : '#f1f5f9', color: selectedJob.overtime ? '#1d4ed8' : '#64748b', border: selectedJob.overtime ? '1px solid #bfdbfe' : '1px solid #e2e8f0', fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                    <Zap size={14} style={{ color: selectedJob.overtime ? '#2563eb' : '#94a3b8' }} /> Overtime: {selectedJob.overtime ? 'Yes' : 'No'}
-                  </span>
-                  <span style={{ padding: '6px 12px', borderRadius: '8px', background: selectedJob.accommodation ? '#dbeafe' : '#f1f5f9', color: selectedJob.accommodation ? '#1d4ed8' : '#64748b', border: selectedJob.accommodation ? '1px solid #bfdbfe' : '1px solid #e2e8f0', fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                    <Home size={14} style={{ color: selectedJob.accommodation ? '#2563eb' : '#94a3b8' }} /> Accommodation: {selectedJob.accommodation ? 'Provided' : 'No'}
-                  </span>
-                  <span style={{ padding: '6px 12px', borderRadius: '8px', background: selectedJob.canteen ? '#dbeafe' : '#f1f5f9', color: selectedJob.canteen ? '#1d4ed8' : '#64748b', border: selectedJob.canteen ? '1px solid #bfdbfe' : '1px solid #e2e8f0', fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                    <Utensils size={14} style={{ color: selectedJob.canteen ? '#2563eb' : '#94a3b8' }} /> Canteen: {selectedJob.canteen ? 'Available' : 'No'}
-                  </span>
-                  <span style={{ padding: '6px 12px', borderRadius: '8px', background: selectedJob.bus_facility ? '#dbeafe' : '#f1f5f9', color: selectedJob.bus_facility ? '#1d4ed8' : '#64748b', border: selectedJob.bus_facility ? '1px solid #bfdbfe' : '1px solid #e2e8f0', fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                    <Bus size={14} style={{ color: selectedJob.bus_facility ? '#2563eb' : '#94a3b8' }} /> Bus Service: {selectedJob.bus_facility ? 'Provided' : 'No'}
-                  </span>
-                </div>
+                <JobPerkChips job={selectedJob} />
               </div>
 
               {/* Job Description */}
@@ -1413,34 +1227,41 @@ export const JobApprovalPage: React.FC = () => {
               </div>
 
               {/* Requirements */}
-              {selectedJob.requirements && selectedJob.requirements.length > 0 && (
+              {toList(selectedJob.requirements).length > 0 && (
                 <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px' }}>
                   <div style={{ fontSize: '11px', fontWeight: '800', letterSpacing: '0.5px', textTransform: 'uppercase', color: '#64748b', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <ListChecks size={15} style={{ color: '#2563eb' }} />
                     Requirements
                   </div>
                   <ul style={{ margin: 0, paddingLeft: '20px', fontSize: '13.5px', color: '#334155', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    {selectedJob.requirements.map((req: string, i: number) => <li key={i}>{req}</li>)}
+                    {toList(selectedJob.requirements).map((req, i) => <li key={i}>{req}</li>)}
                   </ul>
                 </div>
               )}
             </div>
 
             {/* Actions Footer */}
-            <div style={{ padding: '16px 24px', background: '#f8fafc', borderTop: '1px solid #e2e8f0', display: 'flex', gap: '12px' }}>
-              <button 
-                onClick={() => handleApproveClick(selectedJob)} 
-                disabled={actionLoading}
-                style={{ flex: 1, padding: '12px', borderRadius: '8px', background: '#2563eb', color: '#ffffff', border: 'none', fontWeight: '700', fontSize: '14px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', boxShadow: '0 4px 12px rgba(37, 99, 235, 0.25)' }}
-              >
-                <CheckCircle2 size={16} /> Approve & Publish Listing
-              </button>
-              <button 
-                onClick={handleRejectClick} 
-                style={{ padding: '12px 20px', borderRadius: '8px', background: '#fef2f2', color: '#dc2626', border: '1px solid #fca5a5', fontWeight: '700', fontSize: '14px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-              >
-                <XCircle size={16} /> Reject Listing
-              </button>
+            <div style={{ padding: '16px 24px 24px', flexShrink: 0, background: '#f8fafc', borderTop: '1px solid #e2e8f0', display: 'flex', gap: '12px' }}>
+              {canApprove(selectedJob) && (
+                <button 
+                  onClick={() => handleApproveClick(selectedJob)} 
+                  disabled={actionLoading}
+                  style={{ flex: 1, padding: '12px', borderRadius: '8px', background: '#2563eb', color: '#ffffff', border: 'none', fontWeight: '700', fontSize: '14px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', boxShadow: '0 4px 12px rgba(37, 99, 235, 0.25)' }}
+                >
+                  <CheckCircle2 size={16} /> Approve & Publish Listing
+                </button>
+              )}
+              {canReject(selectedJob) && (
+                <button 
+                  onClick={handleRejectClick} 
+                  style={{ padding: '12px 20px', borderRadius: '8px', background: '#fef2f2', color: '#dc2626', border: '1px solid #fca5a5', fontWeight: '700', fontSize: '14px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                >
+                  <XCircle size={16} /> Reject Listing
+                </button>
+              )}
+              {!canApprove(selectedJob) && !canReject(selectedJob) && (
+                <span style={{ fontSize: '13px', color: '#64748b' }}>This job is {JOB_STATUS_LABELS[getJobStatus(selectedJob)].toLowerCase()}, so there is nothing to approve or reject.</span>
+              )}
             </div>
           </div>
         </div>
@@ -1477,8 +1298,8 @@ export const JobApprovalPage: React.FC = () => {
               </div>
               <div style={{ fontSize: '12.5px', color: '#475569', display: 'flex', flexDirection: 'column', gap: '4px' }}>
                 <div><strong>Company:</strong> {jobToApprove.company || '—'}</div>
-                <div><strong>Location:</strong> {jobToApprove.location} ({jobToApprove.midc_zone || 'General'})</div>
-                <div><strong>Salary:</strong> {formatSalaryRange(jobToApprove.salary_min, jobToApprove.salary_max)}{((Number(jobToApprove.salary_min) || 0) > 0 || (Number(jobToApprove.salary_max) || 0) > 0) ? ' / month' : ''}</div>
+                <div><strong>Location:</strong> {jobToApprove.location || '—'}{jobToApprove.midc_zone ? ` (${jobToApprove.midc_zone})` : ''}</div>
+                <div><strong>Salary:</strong> {showSalary(jobToApprove)}</div>
               </div>
             </div>
 

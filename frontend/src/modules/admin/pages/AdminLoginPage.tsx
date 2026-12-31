@@ -3,6 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../../../hooks/useAuth';
 import { isAdminRole } from '../../../types';
 import { useToast } from '../../../hooks/useToast';
+import logo from '../../../assets/logo/logo-tagline.svg';
 import '../../admin/styles/admin.css';
 
 export const AdminLoginPage: React.FC = () => {
@@ -57,9 +58,7 @@ export const AdminLoginPage: React.FC = () => {
       <div className="auth-form-container" style={{ width: '420px', background: 'var(--surface)', padding: '40px', borderRadius: '8px', boxShadow: 'var(--shadow-2xl)', border: '1px solid var(--border)' }}>
         
         <div style={{ textAlign: 'center', marginBottom: '24px' }}>
-          <div style={{ display: 'inline-flex', background: 'var(--primary)', color: 'white', fontWeight: 'bold', width: '48px', height: '48px', borderRadius: '8px', alignItems: 'center', justifyContent: 'center', fontSize: '24px', marginBottom: '12px', boxShadow: 'var(--shadow-glow)' }}>
-            GK
-          </div>
+          <img src={logo} alt="GreatKaam. Sahi kaam. Sahi log." width={306} height={62} style={{ display: 'block', margin: '0 auto 20px', maxWidth: '100%', objectFit: 'contain' }} />
           <h2 style={{ fontSize: '24px', fontWeight: '800', color: 'var(--text-primary)' }}>Admin Control Panel</h2>
           <p style={{ color: 'var(--text-secondary)', fontSize: '13px', marginTop: '4px' }}>Authorized personnel access only</p>
         </div>

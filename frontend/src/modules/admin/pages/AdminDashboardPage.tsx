@@ -4,31 +4,32 @@ import { AdminApiService } from '../services/adminApi';
 import { useToast } from '../../../hooks/useToast';
 import { LineChartWithNumbers } from '../components/LineChartWithNumbers';
 import { ErrorBoundary } from '../../../components/common/ErrorBoundary';
+import { LoadError } from '../components/ListParts';
 
 export const AdminDashboardPage: React.FC = () => {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [lastUpdated, setLastUpdated] = useState<string>(() => new Date().toLocaleTimeString());
+  const [lastUpdated, setLastUpdated] = useState('');
+  const [updateFailed, setUpdateFailed] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [userGrowthRange, setUserGrowthRange] = useState<'14d' | '30d' | 'monthly'>('14d');
   const [jobTrendsRange, setJobTrendsRange] = useState<'14d' | '30d' | 'monthly'>('14d');
-  const [pendingReportsCount, setPendingReportsCount] = useState<number>(0);
   const { showToast } = useToast();
   const navigate = useNavigate();
 
   const fetchDashboard = useCallback(async (isSilent = false) => {
     if (isSilent) setRefreshing(true);
     try {
-      const [result, reportsRes] = await Promise.all([
-        AdminApiService.getDashboard(),
-        AdminApiService.getReports({ status: 'PENDING', limit: 1 }).catch(() => null)
-      ]);
+      const result = await AdminApiService.getDashboard();
       setData(result);
-      if (reportsRes && typeof reportsRes.total === 'number') {
-        setPendingReportsCount(reportsRes.total);
-      }
-      setLastUpdated(new Date().toLocaleTimeString());
+      // The time the numbers were counted, not the time they arrived
+      const countedAt = result?.stats?.generated_at ? new Date(result.stats.generated_at) : new Date();
+      setLastUpdated(countedAt.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }));
+      setUpdateFailed(false);
     } catch (err: any) {
+      setUpdateFailed(true);
+      setLoadError(err.message || '');
       if (!isSilent) {
         showToast(err.message || 'Failed to load dashboard data', 'error');
       }
@@ -41,12 +42,17 @@ export const AdminDashboardPage: React.FC = () => {
   useEffect(() => {
     fetchDashboard(false);
 
-    // Real-time polling every 15 seconds to ensure live database metrics
-    const pollInterval = setInterval(() => {
-      fetchDashboard(true);
-    }, 15000);
+    // Every 15 seconds while the page is on screen, and at once when it comes back
+    const refreshIfVisible = () => {
+      if (document.visibilityState === 'visible') fetchDashboard(true);
+    };
+    const pollInterval = setInterval(refreshIfVisible, 15000);
+    document.addEventListener('visibilitychange', refreshIfVisible);
 
-    return () => clearInterval(pollInterval);
+    return () => {
+      clearInterval(pollInterval);
+      document.removeEventListener('visibilitychange', refreshIfVisible);
+    };
   }, [fetchDashboard]);
 
   // Formatter for numbers
@@ -58,24 +64,20 @@ export const AdminDashboardPage: React.FC = () => {
   const stats = data?.stats || {};
   const charts = data?.charts || {};
 
-  // Accurate real-time User Type Distribution calculation
-  const distJs = charts?.userDistribution?.find((u: any) => u.key === 'job_seekers');
-  const distEmp = charts?.userDistribution?.find((u: any) => u.key === 'employers');
-  const distAdm = charts?.userDistribution?.find((u: any) => u.key === 'admins');
-
-  const workersCount = distJs?.count ?? stats.total_workers ?? 0;
-  const employersCount = distEmp?.count ?? stats.total_employers ?? 0;
-  const adminsCount = distAdm?.count ?? stats.total_admins ?? 0;
-  const totalUsers = stats.total_users || (workersCount + employersCount + adminsCount) || 0;
+  const pendingReportsCount = Number(stats.pending_reports) || 0;
+  const workersCount = stats.total_workers ?? 0;
+  const employersCount = stats.total_employers ?? 0;
+  const adminsCount = stats.total_admins ?? 0;
+  const totalUsers = stats.total_users ?? 0;
 
   const calcPct = (count: number) => {
     if (!totalUsers || totalUsers <= 0) return 0;
     return Number(((count / totalUsers) * 100).toFixed(1));
   };
 
-  const workersPct = distJs?.percentage ?? calcPct(workersCount);
-  const employersPct = distEmp?.percentage ?? calcPct(employersCount);
-  const adminsPct = distAdm?.percentage ?? calcPct(adminsCount);
+  const workersPct = calcPct(workersCount);
+  const employersPct = calcPct(employersCount);
+  const adminsPct = calcPct(adminsCount);
 
   // User Growth Chart Data (Hook: always called on every render)
   const uGrowthData = useMemo(() => {
@@ -96,19 +98,6 @@ export const AdminDashboardPage: React.FC = () => {
         return {
           categories: charts.userGrowth14d.map((d: any) => String(d?.label || '')),
           data: charts.userGrowth14d.map((d: any) => Number(d?.count) || 0)
-        };
-      }
-      if (Array.isArray(charts?.dailyRegistrations) && charts.dailyRegistrations.length > 0) {
-        return {
-          categories: charts.dailyRegistrations.map((d: any) => {
-            try {
-              const dt = new Date(d?.date);
-              return isNaN(dt.getTime()) ? 'Day' : dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
-            } catch {
-              return 'Day';
-            }
-          }),
-          data: charts.dailyRegistrations.map((d: any) => Number(d?.count) || 0)
         };
       }
     } catch (e) {
@@ -141,25 +130,16 @@ export const AdminDashboardPage: React.FC = () => {
           filled: charts.jobTrends14d.map((d: any) => Number(d?.filled) || 0)
         };
       }
-      if (Array.isArray(charts?.dailyJobs) && charts.dailyJobs.length > 0) {
-        return {
-          categories: charts.dailyJobs.map((d: any) => {
-            try {
-              const dt = new Date(d?.date);
-              return isNaN(dt.getTime()) ? 'Day' : dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
-            } catch {
-              return 'Day';
-            }
-          }),
-          posted: charts.dailyJobs.map((d: any) => Number(d?.count) || 0),
-          filled: charts.dailyJobs.map(() => 0)
-        };
-      }
     } catch (e) {
       console.warn('Error formatting job trends data:', e);
     }
     return { categories: ['No Data'], posted: [0], filled: [0] };
   }, [charts, jobTrendsRange]);
+
+  // Zeros would look like real counts, so nothing is shown until the first numbers arrive
+  if (!loading && !data) {
+    return <div className="admin-card"><LoadError message={loadError || 'The numbers could not be loaded.'} onRetry={() => fetchDashboard(false)} /></div>;
+  }
 
   if (loading) {
     return (
@@ -188,14 +168,14 @@ export const AdminDashboardPage: React.FC = () => {
     { label: 'Job Seekers (Candidates)', value: stats.total_workers, increase: `${workersPct}% of total`, color: '#0EA5E9', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" /></svg> },
     { label: 'Employers', value: stats.total_employers, increase: `${employersPct}% of total`, color: '#8B5CF6', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="2" width="16" height="20" rx="2" ry="2" /><line x1="9" y1="22" x2="9" y2="16" /><line x1="15" y1="22" x2="15" y2="16" /><line x1="9" y1="16" x2="15" y2="16" /><path d="M8 6h2v2H8V6zm4 0h2v2h-2V6zm4 0h2v2h-2V6zM8 10h2v2H8v-2zm4 0h2v2h-2v-2zm4 0h2v2h-2v-2z" /></svg> },
     { label: 'Admins', value: stats.total_admins, increase: `${adminsPct}% of total`, color: '#64748B', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /></svg> },
-    { label: 'Active Jobs', value: stats.approved_jobs, increase: `${stats.total_jobs > 0 ? Math.round((stats.approved_jobs / (stats.total_jobs || 1)) * 100) : 0}% active`, color: 'var(--success)', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="7" width="20" height="14" rx="2" ry="2" /><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16" /></svg> },
+    { label: 'Live Jobs', value: stats.approved_jobs, increase: `${stats.total_jobs > 0 ? Math.round((stats.approved_jobs / (stats.total_jobs || 1)) * 100) : 0}% of all jobs`, color: 'var(--success)', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="7" width="20" height="14" rx="2" ry="2" /><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16" /></svg> },
     { label: 'Pending Jobs', value: stats.pending_jobs, increase: stats.pending_jobs > 0 ? 'Requires Action' : 'All Reviewed', color: 'var(--warning)', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></svg> },
     { label: 'Job Reports / Scams', value: pendingReportsCount, increase: pendingReportsCount > 0 ? `${pendingReportsCount} Needs Action` : 'All Reviewed', color: pendingReportsCount > 0 ? '#EF4444' : '#10B981', link: '/admin/reports', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" /><line x1="4" y1="22" x2="4" y2="15" /></svg> },
     { label: 'Rejected Jobs', value: stats.rejected_jobs, increase: `${stats.total_jobs > 0 ? Math.round((stats.rejected_jobs / (stats.total_jobs || 1)) * 100) : 0}% rejected`, color: 'var(--danger)', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><line x1="15" y1="9" x2="9" y2="15" /><line x1="9" y1="9" x2="15" y2="15" /></svg> },
-    { label: 'Online Users', value: stats.online_users, increase: 'Active now', color: '#10B981', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2" /></svg> },
+    { label: 'Online Users', value: stats.online_users, increase: 'Last 5 minutes', color: '#10B981', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2" /></svg> },
     { label: 'Today\'s Applications', value: stats.applications_today, increase: 'Today', color: '#F59E0B', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /></svg> },
     { label: 'Monthly Applications', value: stats.applications_this_month, increase: 'This Month', color: '#EC4899', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="20" x2="18" y2="10" /><line x1="12" y1="20" x2="12" y2="4" /><line x1="6" y1="20" x2="6" y2="14" /></svg> },
-    { label: 'Companies Registered', value: stats.total_companies, increase: 'Total', color: '#3B82F6', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="2" width="16" height="20" rx="2" ry="2" /><line x1="9" y1="22" x2="9" y2="16" /><line x1="15" y1="22" x2="15" y2="16" /><line x1="9" y1="16" x2="15" y2="16" /><path d="M8 6h2v2H8V6zm4 0h2v2h-2V6zm4 0h2v2h-2V6zM8 10h2v2H8v-2zm4 0h2v2h-2v-2zm4 0h2v2h-2v-2z" /></svg> },
+    { label: 'Companies', value: stats.total_companies, increase: 'On the Companies page', color: '#3B82F6', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="2" width="16" height="20" rx="2" ry="2" /><line x1="9" y1="22" x2="9" y2="16" /><line x1="15" y1="22" x2="15" y2="16" /><line x1="9" y1="16" x2="15" y2="16" /><path d="M8 6h2v2H8V6zm4 0h2v2h-2V6zm4 0h2v2h-2V6zM8 10h2v2H8v-2zm4 0h2v2h-2v-2zm4 0h2v2h-2v-2z" /></svg> },
     { label: 'New Registrations (7d)', value: stats.new_registrations, increase: 'Last 7 Days', color: '#14B8A6', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><line x1="19" y1="8" x2="19" y2="14" /><line x1="22" y1="11" x2="16" y2="11" /></svg> }
   ];
 
@@ -248,8 +228,13 @@ export const AdminDashboardPage: React.FC = () => {
             <span>{refreshing ? 'Updating...' : 'Live Sync'}</span>
           </button>
           <div style={{ fontSize: '11px', color: 'var(--text-tertiary)', background: 'var(--surface)', padding: '6px 10px', borderRadius: '4px', border: '1px solid var(--border)' }}>
-            Last Updated: {lastUpdated}
+            Last Updated: {lastUpdated || 'never'}
           </div>
+          {updateFailed && (
+            <div role="alert" style={{ fontSize: '11px', fontWeight: '700', color: '#B91C1C', background: '#FEF2F2', padding: '6px 10px', borderRadius: '4px', border: '1px solid #FECACA' }}>
+              Could not update. These numbers may be old.
+            </div>
+          )}
         </div>
       </div>
 
@@ -338,7 +323,7 @@ export const AdminDashboardPage: React.FC = () => {
         <ErrorBoundary fallbackTitle="User Growth Chart Error">
           <LineChartWithNumbers
             title="User Growth Trends"
-            subtitle="New registered users and candidate influx over time"
+            subtitle="New accounts of every type, by India date"
             categories={uGrowthData?.categories || ['No Data']}
             series={[
               {
@@ -385,7 +370,7 @@ export const AdminDashboardPage: React.FC = () => {
         <ErrorBoundary fallbackTitle="Job Trends Chart Error">
           <LineChartWithNumbers
             title="Jobs Posted vs Jobs Filled"
-            subtitle="Real-time listing volume and recruitment fulfillment"
+            subtitle="Jobs posted each day, and how many of those are now fully filled"
             categories={jTrendsData?.categories || ['No Data']}
             series={[
               {
@@ -548,9 +533,9 @@ export const AdminDashboardPage: React.FC = () => {
               fontSize: '11px',
               color: 'var(--text-secondary)'
             }}>
-              <span>Verified RBAC Platform Accounts</span>
+              <span>All accounts, including unverified and suspended</span>
               <span style={{ fontWeight: '700', color: 'var(--text-primary)' }}>
-                {Number((workersPct + employersPct + adminsPct).toFixed(1))}% Total
+                {formatNum(totalUsers)} Total
               </span>
             </div>
           </div>
@@ -569,7 +554,7 @@ export const AdminDashboardPage: React.FC = () => {
                 <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: '600' }}>
                     <span>{cat.category}</span>
-                    <span style={{ color: 'var(--text-secondary)' }}>{cat.count} Jobs</span>
+                    <span style={{ color: 'var(--text-secondary)' }}>{cat.count} Live {cat.count === 1 ? 'Job' : 'Jobs'}</span>
                   </div>
                   <div style={{ height: '6px', width: '100%', background: 'var(--border)', borderRadius: '3px', overflow: 'hidden' }}>
                     <div style={{ height: '100%', width: `${percent}%`, background: 'var(--primary)', borderRadius: '3px' }}></div>
@@ -596,7 +581,7 @@ export const AdminDashboardPage: React.FC = () => {
                 <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: '600' }}>
                     <span>{loc.location}</span>
-                    <span style={{ color: 'var(--text-secondary)' }}>{loc.count} Jobs</span>
+                    <span style={{ color: 'var(--text-secondary)' }}>{loc.count} Live {loc.count === 1 ? 'Job' : 'Jobs'}</span>
                   </div>
                   <div style={{ height: '6px', width: '100%', background: 'var(--border)', borderRadius: '3px', overflow: 'hidden' }}>
                     <div style={{ height: '100%', width: `${percent}%`, background: 'var(--accent)', borderRadius: '3px' }}></div>

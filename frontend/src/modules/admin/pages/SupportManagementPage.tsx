@@ -1,7 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { apiFetch } from '../../../utils/api';
 import { useToast } from '../../../hooks/useToast';
+import { showDateTime } from '../../../utils/adminDates';
 import { AdminConfirmationModal } from '../components/AdminConfirmationModal';
+import { LoadError } from '../components/ListParts';
+import { useLiveData } from '../hooks/useLiveData';
+import { AdminApiService } from '../services/adminApi';
 import { isAdminRole } from '../../../types';
 
 interface SupportTicket {
@@ -126,6 +129,15 @@ const SupportAttachment: React.FC<{
   );
 };
 
+const PAGE_SIZE = 10;
+const EXPORT_LIMIT = 5000;
+
+/** A cell for a CSV file. A spreadsheet would run text that starts like a formula, so that gets a quote in front. */
+const csvCell = (value: unknown): string => {
+  const text = String(value ?? '');
+  return `"${(/^[=@\t\r]|^[+-](?!\d[\d\s-]*$)/.test(text) ? `'${text}` : text).replace(/"/g, '""')}"`;
+};
+
 export const SupportManagementPage: React.FC = () => {
   const { showToast } = useToast();
 
@@ -136,14 +148,8 @@ export const SupportManagementPage: React.FC = () => {
     ticketNumber: string;
   }>({ isOpen: false, ticketId: '', ticketNumber: '' });
   const [isDeletingTicket, setIsDeletingTicket] = useState(false);
+  const [exporting, setExporting] = useState(false);
   
-  // Listings and pagination state
-  const [tickets, setTickets] = useState<SupportTicket[]>([]);
-  const [totalTickets, setTotalTickets] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [page, setPage] = useState(1);
-  const [limit] = useState(10);
-
   // Filters State
   const [statusFilter, setStatusFilter] = useState('');
   const [priorityFilter, setPriorityFilter] = useState('');
@@ -152,14 +158,30 @@ export const SupportManagementPage: React.FC = () => {
   const [searchText, setSearchText] = useState('');
   const [activeSearch, setActiveSearch] = useState('');
 
-  // Analytics Stats state
-  const [analytics, setAnalytics] = useState<any>(null);
-  const [loadingAnalytics, setLoadingAnalytics] = useState(true);
+  const filters = { status: statusFilter, priority: priorityFilter, category: categoryFilter, assignedAdmin: assigneeFilter, search: activeSearch };
+  const question = JSON.stringify(filters);
+  // How many tickets are loaded so far. It grows when the list is scrolled to its end.
+  const wanted = useRef({ question, count: PAGE_SIZE });
+  if (wanted.current.question !== question) wanted.current = { question, count: PAGE_SIZE };
+  const list = useLiveData(() => AdminApiService.getTickets(filters, wanted.current.count), question);
+  const tickets: SupportTicket[] = list.data?.tickets || [];
+  const totalTickets = list.data?.total || 0;
+  const [loadingMore, setLoadingMore] = useState(false);
 
-  // Selected ticket details
-  const [selectedTicket, setSelectedTicket] = useState<SupportTicket | null>(null);
-  const [messages, setMessages] = useState<SupportMessage[]>([]);
-  const [isLoadingDetails, setIsLoadingDetails] = useState(false);
+  const analytics = useLiveData(() => AdminApiService.getSupportAnalytics(), 'counts');
+  const admins = useLiveData<{ data: { id: string; name: string; email: string }[] }>(
+    () => AdminApiService.getUsers({ role: 'admin', status: 'ACTIVE', limit: 100, sortBy: 'name', sortOrder: 'ASC' }), 'admins', { everyMs: 60_000 }
+  );
+  const adminList = (admins.data?.data || []).map(({ id, name, email }) => ({ id, name: name || email }));
+
+  // The open ticket: the row from the list until its conversation has loaded
+  const [openTicket, setOpenTicket] = useState<SupportTicket | null>(null);
+  const details = useLiveData<{ ticket: SupportTicket; messages: SupportMessage[] }>(
+    () => AdminApiService.getTicket(openTicket!.id), openTicket?.id || '', { everyMs: 8000, enabled: Boolean(openTicket) }
+  );
+  const selectedTicket = openTicket && (details.data?.ticket || openTicket);
+  const messages = (openTicket && details.data?.messages) || [];
+
   const [replyText, setReplyText] = useState('');
   const [isSendingReply, setIsSendingReply] = useState(false);
   
@@ -171,169 +193,42 @@ export const SupportManagementPage: React.FC = () => {
   // Fullscreen Image Preview Lightbox State (No Download Triggered)
   const [previewImage, setPreviewImage] = useState<string | null>(null);
 
-  // List of admins to assign tickets to
-  const [admins, setAdmins] = useState<{ id: string; name: string }[]>([]);
 
-  useEffect(() => {
-    setPage(1);
-    fetchTickets(1, true);
-  }, [statusFilter, priorityFilter, categoryFilter, assigneeFilter]);
-
-  // Handle search text submit
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setPage(1);
-    setActiveSearch(searchText);
-    fetchTickets(1, true, false, false, searchText);
+    setActiveSearch(searchText.trim());
+    list.reload();
   };
 
-  useEffect(() => {
-    fetchAnalytics();
-    fetchAdminsList();
-  }, []);
+  const refreshAll = () => Promise.all([list.reload(), analytics.reload(), details.reload()]);
 
-  const [hasMore, setHasMore] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
-
-  const fetchTickets = async (
-    pageNum = 1,
-    isInitial = false,
-    refreshLoadedPages = false,
-    quiet = false,
-    searchTerm = activeSearch
-  ) => {
-    if ((pageNum === 1 || isInitial) && !quiet) {
-      setLoading(true);
-    } else if (!refreshLoadedPages) {
-      setLoadingMore(true);
-    }
-    try {
-      const offset = refreshLoadedPages ? 0 : (pageNum - 1) * limit;
-      const requestLimit = refreshLoadedPages ? pageNum * limit : limit;
-      let queryStr = `limit=${requestLimit}&offset=${offset}`;
-      if (statusFilter) queryStr += `&status=${statusFilter}`;
-      if (priorityFilter) queryStr += `&priority=${priorityFilter}`;
-      if (categoryFilter) queryStr += `&category=${categoryFilter}`;
-      if (assigneeFilter) queryStr += `&assignedAdmin=${assigneeFilter}`;
-      if (searchTerm) queryStr += `&search=${encodeURIComponent(searchTerm)}`;
-
-      const res = await apiFetch(`/api/admin/support?${queryStr}`);
-      const data = await res.json();
-      if (data.success) {
-        const fetchedItems = Array.isArray(data.data) ? data.data : (Array.isArray(data.data?.tickets) ? data.data.tickets : []);
-        const total = typeof data.total === 'number' ? data.total : (typeof data.data?.total === 'number' ? data.data.total : fetchedItems.length);
-        if (pageNum === 1 || isInitial || refreshLoadedPages) {
-          setTickets(fetchedItems);
-        } else {
-          setTickets(prev => [...prev, ...fetchedItems]);
-        }
-        setTotalTickets(total);
-        setHasMore((pageNum * limit) < total);
-      }
-    } catch (err) {
-      if (quiet) {
-        console.warn('Failed to refresh support ticket queue:', err);
-      } else {
-        showToast('Failed to load support tickets list', 'error');
-      }
-    } finally {
-      if (!quiet) setLoading(false);
-      if (!refreshLoadedPages) setLoadingMore(false);
-    }
-  };
-
-  // Keep the queue current when a new chat message arrives without interrupting active work.
-  useEffect(() => {
-    const interval = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        fetchTickets(page, true, true, true);
-      }
-    }, 15000);
-    return () => clearInterval(interval);
-  }, [statusFilter, priorityFilter, categoryFilter, assigneeFilter, activeSearch, page]);
-
-  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+  const handleScroll = async (e: React.UIEvent<HTMLDivElement>) => {
     const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
-    if (scrollHeight - scrollTop <= clientHeight + 40 && hasMore && !loadingMore && !loading) {
-      const nextPage = page + 1;
-      setPage(nextPage);
-      fetchTickets(nextPage, false);
-    }
+    if (scrollHeight - scrollTop > clientHeight + 40 || loadingMore || tickets.length >= totalTickets) return;
+    setLoadingMore(true);
+    wanted.current.count = tickets.length + PAGE_SIZE;
+    await list.reload();
+    setLoadingMore(false);
   };
 
-  const fetchAnalytics = async () => {
-    setLoadingAnalytics(true);
-    try {
-      const res = await apiFetch('/api/admin/support/analytics');
-      const data = await res.json();
-      if (data.success) {
-        setAnalytics(data.data);
-      }
-    } catch (err) {
-      console.error('Failed to load support analytics:', err);
-    } finally {
-      setLoadingAnalytics(false);
-    }
-  };
+  const chatRef = useRef<HTMLDivElement>(null);
 
-  const fetchAdminsList = async () => {
-    try {
-      // Find system admins list from users database list
-      const res = await apiFetch('/api/v1/admin/users?role=admin&limit=100');
-      const data = await res.json();
-      if (data.success) {
-        const userList = Array.isArray(data.data) ? data.data : (Array.isArray(data.data?.data) ? data.data.data : []);
-        setAdmins(userList.map((u: any) => ({ id: u.id, name: u.name || u.email || 'Admin' })));
-      }
-    } catch (err) {
-      console.error('Failed to fetch admin users list:', err);
-    }
-  };
-
-  const chatBottomRef = useRef<HTMLDivElement>(null);
-
-  // Auto-scroll chat to bottom on new messages
+  // Shows the newest message when a ticket opens or a message arrives, without moving the page itself
   useEffect(() => {
-    if (chatBottomRef.current) {
-      chatBottomRef.current.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [messages]);
+    chatRef.current?.scrollTo({ top: chatRef.current.scrollHeight, behavior: 'smooth' });
+  }, [openTicket?.id, messages.length]);
 
-  // Real-time polling for messages when ticket is open (Visibility-aware, 8s interval)
-  useEffect(() => {
-    if (!selectedTicket) return;
-    const interval = setInterval(async () => {
-      if (document.visibilityState !== 'visible') return;
-      try {
-        const res = await apiFetch(`/api/support/tickets/${selectedTicket.id}`);
-        const data = await res.json();
-        if (data.success && data.data.messages) {
-          setMessages(data.data.messages);
-          setSelectedTicket(data.data.ticket);
-        }
-      } catch (err) {
-        // silent polling catch
-      }
-    }, 8000);
-    return () => clearInterval(interval);
-  }, [selectedTicket?.id]);
+  const clearReply = () => {
+    setReplyText('');
+    setReplyBase64(undefined);
+    setReplyFileName(undefined);
+    if (replyFileInputRef.current) replyFileInputRef.current.value = '';
+  };
 
-  const handleTicketClick = async (ticket: SupportTicket) => {
-    setIsLoadingDetails(true);
-    setSelectedTicket(ticket);
-    try {
-      const res = await apiFetch(`/api/support/tickets/${ticket.id}`);
-      const data = await res.json();
-      if (data.success) {
-        setMessages(data.data.messages);
-        setSelectedTicket(data.data.ticket);
-      }
-    } catch (err) {
-      showToast('Failed to load conversation details', 'error');
-    } finally {
-      setIsLoadingDetails(false);
-    }
+  const handleTicketClick = (ticket: SupportTicket) => {
+    if (ticket.id === openTicket?.id) return;
+    clearReply(); // A reply written for one person never goes to the next
+    setOpenTicket(ticket);
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -359,102 +254,33 @@ export const SupportManagementPage: React.FC = () => {
 
     setIsSendingReply(true);
     try {
-      const res = await apiFetch('/api/admin/support/reply', {
-        method: 'POST',
-        body: JSON.stringify({
-          ticketId: selectedTicket.id,
-          message: replyText,
-          attachmentBase64: replyBase64,
-          attachmentName: replyFileName
-        })
+      await AdminApiService.replyToTicket({
+        ticketId: selectedTicket.id, message: replyText, attachmentBase64: replyBase64, attachmentName: replyFileName,
       });
-
-      const data = await res.json();
-      if (data.success && data.data) {
-        const adminMsg: SupportMessage = {
-          ...data.data,
-          sender_role: data.data.sender_role || 'admin',
-          sender_name: data.data.sender_name || 'System Admin'
-        };
-        setMessages(prev => [...prev, adminMsg]);
-        setReplyText('');
-        setReplyBase64(undefined);
-        setReplyFileName(undefined);
-        if (replyFileInputRef.current) replyFileInputRef.current.value = '';
-        
-        // Reload ticket details to update status
-        const detailsRes = await apiFetch(`/api/support/tickets/${selectedTicket.id}`);
-        const detailsData = await detailsRes.json();
-        if (detailsData.success) {
-          setSelectedTicket(detailsData.data.ticket);
-        }
-        
-        fetchTickets(page, true, true); // Refresh the loaded queue without dropping its current range.
-        fetchAnalytics(); // Refresh analytics counts
-      } else {
-        showToast(data.error || 'Failed to send reply', 'error');
-      }
-    } catch (err) {
-      showToast('Failed to post reply', 'error');
+      clearReply();
+      await refreshAll();
+    } catch (err: any) {
+      showToast(err.message || 'Failed to send reply', 'error');
     } finally {
       setIsSendingReply(false);
     }
   };
 
-  const handleAssignAdmin = async (adminId: string) => {
-    if (!selectedTicket) return;
+  const change = async (action: () => Promise<unknown>, done: string) => {
     try {
-      const res = await apiFetch('/api/admin/support/assign', {
-        method: 'POST',
-        body: JSON.stringify({ ticketId: selectedTicket.id, adminId })
-      });
-      const data = await res.json();
-      if (data.success) {
-        showToast('Ticket assigned successfully', 'success');
-        setSelectedTicket(data.data);
-        fetchTickets(page, true, true);
-      }
-    } catch (err) {
-      showToast('Failed to assign ticket', 'error');
+      await action();
+      showToast(done, 'success');
+    } catch (err: any) {
+      showToast(err.message || 'Failed to change the ticket', 'error');
     }
+    await refreshAll();
   };
-
-  const handleUpdateStatus = async (status: string) => {
-    if (!selectedTicket) return;
-    try {
-      const res = await apiFetch(`/api/admin/support/${selectedTicket.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status })
-      });
-      const data = await res.json();
-      if (data.success) {
-        showToast('Status updated successfully', 'success');
-        setSelectedTicket(data.data);
-        fetchTickets(page, true, true);
-        fetchAnalytics();
-      }
-    } catch (err) {
-      showToast('Failed to update status', 'error');
-    }
-  };
-
-  const handleUpdatePriority = async (priority: string) => {
-    if (!selectedTicket) return;
-    try {
-      const res = await apiFetch(`/api/admin/support/${selectedTicket.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ priority })
-      });
-      const data = await res.json();
-      if (data.success) {
-        showToast('Priority updated successfully', 'success');
-        setSelectedTicket(data.data);
-        fetchTickets(page, true, true);
-      }
-    } catch (err) {
-      showToast('Failed to update priority', 'error');
-    }
-  };
+  const handleAssignAdmin = (adminId: string) => selectedTicket &&
+    change(() => AdminApiService.assignTicket(selectedTicket.id, adminId), adminId ? 'Ticket assigned successfully' : 'Ticket is no longer assigned');
+  const handleUpdateStatus = (status: string) => selectedTicket &&
+    change(() => AdminApiService.updateTicket(selectedTicket.id, { status }), 'Status updated successfully');
+  const handleUpdatePriority = (priority: string) => selectedTicket &&
+    change(() => AdminApiService.updateTicket(selectedTicket.id, { priority }), 'Priority updated successfully');
 
   const handleDeleteTicket = (id: string, ticketNumber: string) => {
     setDeleteTicketModal({ isOpen: true, ticketId: id, ticketNumber });
@@ -464,52 +290,44 @@ export const SupportManagementPage: React.FC = () => {
     if (!deleteTicketModal.ticketId) return;
     setIsDeletingTicket(true);
     try {
-      const res = await apiFetch(`/api/admin/support/${deleteTicketModal.ticketId}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (data.success) {
-        showToast('Ticket deleted successfully', 'success');
-        setSelectedTicket(null);
-        setDeleteTicketModal({ isOpen: false, ticketId: '', ticketNumber: '' });
-        fetchTickets(page, true, true);
-        fetchAnalytics();
-      }
-    } catch (err) {
-      showToast('Failed to delete ticket', 'error');
+      await AdminApiService.deleteTicket(deleteTicketModal.ticketId);
+      showToast('Ticket deleted successfully', 'success');
+      setOpenTicket(null);
+      await Promise.all([list.reload(), analytics.reload()]);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to delete ticket', 'error');
     } finally {
       setIsDeletingTicket(false);
+      setDeleteTicketModal({ isOpen: false, ticketId: '', ticketNumber: '' });
     }
   };
 
-  const handleExportCSV = () => {
-    if (tickets.length === 0) {
-      showToast('No tickets to export', 'error');
-      return;
+  /** Every ticket that matches the filters, not only the ones scrolled into view. */
+  const handleExportCSV = async () => {
+    setExporting(true);
+    try {
+      const { tickets: all, total } = await AdminApiService.getTickets(filters, EXPORT_LIMIT);
+      if (!all.length) {
+        showToast('No tickets to export', 'error');
+        return;
+      }
+      const rows = [
+        ['Ticket Number', 'Full Name', 'Email', 'Phone', 'Category', 'Subject', 'Priority', 'Status', 'Created At'],
+        ...all.map((t) => [t.ticket_number, t.full_name, t.email, t.phone, t.category, t.subject, t.priority, t.status, showDateTime(t.created_at)]),
+      ];
+      // The mark at the start makes Excel read Hindi and Marathi text correctly
+      const file = new Blob(['\ufeff', rows.map((row) => row.map(csvCell).join(',')).join('\n')], { type: 'text/csv;charset=utf-8' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(file);
+      link.download = `support_tickets_${new Date().toISOString().split('T')[0]}.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+      showToast(all.length < total ? `Exported the newest ${all.length} of ${total} tickets` : `Exported ${all.length} tickets`, 'success');
+    } catch (err: any) {
+      showToast(err.message || 'Failed to export the tickets', 'error');
+    } finally {
+      setExporting(false);
     }
-
-    const headers = ['Ticket Number', 'Full Name', 'Email', 'Phone', 'Category', 'Subject', 'Priority', 'Status', 'Created At'];
-    const rows = tickets.map(t => [
-      t.ticket_number,
-      t.full_name,
-      t.email,
-      t.phone || 'N/A',
-      t.category,
-      t.subject.replace(/"/g, '""'),
-      t.priority,
-      t.status,
-      new Date(t.created_at).toLocaleDateString()
-    ]);
-
-    const csvContent = "data:text/csv;charset=utf-8," 
-      + [headers.join(','), ...rows.map(e => e.map(val => `"${val}"`).join(','))].join('\n');
-    
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `support_tickets_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    showToast('Tickets exported to CSV successfully', 'success');
   };
 
   return (
@@ -521,7 +339,7 @@ export const SupportManagementPage: React.FC = () => {
           <h1 style={{ fontSize: '28px', fontWeight: '800', color: 'var(--text-primary)' }}>Support Tickets</h1>
           <p style={{ color: 'var(--text-secondary)', marginTop: '4px' }}>Resolve candidate and employer help desk inquiries</p>
         </div>
-        <button className="btn btn-primary" onClick={handleExportCSV} style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+        <button className="btn btn-primary" onClick={handleExportCSV} disabled={exporting} style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
           </svg>
@@ -530,14 +348,15 @@ export const SupportManagementPage: React.FC = () => {
       </div>
 
       {/* Analytics Dashboard Grid */}
-      {!loadingAnalytics && analytics && (
+      {analytics.error && <LoadError stale={Boolean(analytics.data)} message={analytics.error} onRetry={analytics.reload} />}
+      {analytics.data && (
         <div className="admin-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))' }}>
           <div className="stat-card-premium">
             <div className="stat-card-header">
               <span className="stat-card-title">Total Tickets</span>
             </div>
             <div className="stat-card-body">
-              <span className="stat-card-number">{analytics.total}</span>
+              <span className="stat-card-number">{analytics.data.total}</span>
             </div>
           </div>
           <div className="stat-card-premium">
@@ -545,7 +364,7 @@ export const SupportManagementPage: React.FC = () => {
               <span className="stat-card-title" style={{ color: 'var(--primary)' }}>Open Tickets</span>
             </div>
             <div className="stat-card-body">
-              <span className="stat-card-number" style={{ color: 'var(--primary)' }}>{analytics.open}</span>
+              <span className="stat-card-number" style={{ color: 'var(--primary)' }}>{analytics.data.open}</span>
             </div>
           </div>
           <div className="stat-card-premium">
@@ -553,7 +372,7 @@ export const SupportManagementPage: React.FC = () => {
               <span className="stat-card-title" style={{ color: 'var(--warning)' }}>In Progress</span>
             </div>
             <div className="stat-card-body">
-              <span className="stat-card-number" style={{ color: 'var(--warning)' }}>{analytics.in_progress}</span>
+              <span className="stat-card-number" style={{ color: 'var(--warning)' }}>{analytics.data.in_progress}</span>
             </div>
           </div>
           <div className="stat-card-premium">
@@ -561,7 +380,7 @@ export const SupportManagementPage: React.FC = () => {
               <span className="stat-card-title" style={{ color: 'var(--success)' }}>Resolved</span>
             </div>
             <div className="stat-card-body">
-              <span className="stat-card-number" style={{ color: 'var(--success)' }}>{analytics.resolved}</span>
+              <span className="stat-card-number" style={{ color: 'var(--success)' }}>{analytics.data.resolved}</span>
             </div>
           </div>
           <div className="stat-card-premium">
@@ -569,7 +388,7 @@ export const SupportManagementPage: React.FC = () => {
               <span className="stat-card-title">Closed</span>
             </div>
             <div className="stat-card-body">
-              <span className="stat-card-number">{analytics.closed}</span>
+              <span className="stat-card-number">{analytics.data.closed}</span>
             </div>
           </div>
           <div className="stat-card-premium">
@@ -577,7 +396,7 @@ export const SupportManagementPage: React.FC = () => {
               <span className="stat-card-title" style={{ color: 'var(--accent)' }}>Resolution Rate</span>
             </div>
             <div className="stat-card-body">
-              <span className="stat-card-number" style={{ color: 'var(--accent)' }}>{analytics.resolutionRate}%</span>
+              <span className="stat-card-number" style={{ color: 'var(--accent)' }}>{analytics.data.resolutionRate === null ? '—' : `${analytics.data.resolutionRate}%`}</span>
             </div>
           </div>
         </div>
@@ -604,7 +423,7 @@ export const SupportManagementPage: React.FC = () => {
             </div>
             
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '12px' }}>
-              <select className="form-input" value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }} style={{ background: 'var(--surface)', fontSize: '13px' }}>
+              <select className="form-input" value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); }} style={{ background: 'var(--surface)', fontSize: '13px' }}>
                 <option value="">All Statuses</option>
                 <option value="open">Open</option>
                 <option value="in_progress">In Progress</option>
@@ -613,31 +432,24 @@ export const SupportManagementPage: React.FC = () => {
                 <option value="closed">Closed</option>
               </select>
 
-              <select className="form-input" value={priorityFilter} onChange={(e) => { setPriorityFilter(e.target.value); setPage(1); }} style={{ background: 'var(--surface)', fontSize: '13px' }}>
+              <select className="form-input" value={priorityFilter} onChange={(e) => { setPriorityFilter(e.target.value); }} style={{ background: 'var(--surface)', fontSize: '13px' }}>
                 <option value="">All Priorities</option>
                 <option value="low">Low</option>
                 <option value="medium">Medium</option>
                 <option value="high">High</option>
               </select>
 
-              <select className="form-input" value={categoryFilter} onChange={(e) => { setCategoryFilter(e.target.value); setPage(1); }} style={{ background: 'var(--surface)', fontSize: '13px' }}>
+              <select className="form-input" value={categoryFilter} onChange={(e) => { setCategoryFilter(e.target.value); }} style={{ background: 'var(--surface)', fontSize: '13px' }}>
                 <option value="">All Categories</option>
-                <option value="General Inquiry">General Inquiry</option>
-                <option value="Account Issue">Account Issue</option>
-                <option value="Login Problem">Login Problem</option>
-                <option value="Employer Support">Employer Support</option>
-                <option value="Candidate Support">Candidate Support</option>
-                <option value="Job Posting Issue">Job Posting Issue</option>
-                <option value="Job Application Issue">Job Application Issue</option>
-                <option value="Verification">Verification</option>
-                <option value="Technical Issue">Technical Issue</option>
-                <option value="Bug Report">Bug Report</option>
+                {(analytics.data?.categories || []).map(({ category, count }: { category: string; count: number }) => (
+                  <option key={category} value={category}>{category} ({count})</option>
+                ))}
               </select>
 
-              <select className="form-input" value={assigneeFilter} onChange={(e) => { setAssigneeFilter(e.target.value); setPage(1); }} style={{ background: 'var(--surface)', fontSize: '13px' }}>
+              <select className="form-input" value={assigneeFilter} onChange={(e) => { setAssigneeFilter(e.target.value); }} style={{ background: 'var(--surface)', fontSize: '13px' }}>
                 <option value="">All Assignees</option>
                 <option value="unassigned">Unassigned</option>
-                {admins.map(a => (
+                {adminList.map(a => (
                   <option key={a.id} value={a.id}>{a.name}</option>
                 ))}
               </select>
@@ -645,7 +457,10 @@ export const SupportManagementPage: React.FC = () => {
           </form>
 
           {/* Ticket Listings Queue (Infinite Scroll Container) */}
-          {loading && tickets.length === 0 ? (
+          {list.data && list.error && <LoadError stale message={list.error} onRetry={list.reload} />}
+          {!list.data && list.error ? (
+            <LoadError message={list.error} onRetry={list.reload} />
+          ) : list.loading ? (
             <div style={{ textAlign: 'center', padding: '40px' }}>
               <svg className="animate-spin" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--primary)" strokeWidth="3" style={{ animation: 'spin 1s linear infinite' }}>
                 <circle cx="12" cy="12" r="10" stroke="rgba(0,0,0,0.1)"/>
@@ -655,7 +470,6 @@ export const SupportManagementPage: React.FC = () => {
           ) : tickets.length > 0 ? (
             <div>
               <div
-                ref={scrollContainerRef}
                 onScroll={handleScroll}
                 style={{
                   maxHeight: '650px',
@@ -731,7 +545,7 @@ export const SupportManagementPage: React.FC = () => {
                       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-tertiary)' }}>
                         <span>{t.full_name} &bull; {t.category}</span>
                         <span title="Sorted by most recent chat activity">
-                          Last message: {new Date(t.last_message_at || t.last_reply_at || t.created_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}
+                          Last message: {showDateTime(t.last_message_at || t.last_reply_at || t.created_at)}
                         </span>
                       </div>
                     </div>
@@ -755,7 +569,7 @@ export const SupportManagementPage: React.FC = () => {
             </div>
           ) : (
             <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-secondary)' }}>
-              No support tickets match your filters.
+              {Object.values(filters).some(Boolean) ? 'No support tickets match your filters.' : 'There are no support tickets yet.'}
             </div>
           )}
         </div>
@@ -827,7 +641,10 @@ export const SupportManagementPage: React.FC = () => {
                   style={{ background: 'var(--surface)', fontSize: '13px', padding: '8px 12px' }}
                 >
                   <option value="">Unassigned</option>
-                  {admins.map(a => (
+                  {selectedTicket.assigned_admin && !adminList.some((a) => a.id === selectedTicket.assigned_admin) && (
+                    <option value={selectedTicket.assigned_admin}>An admin who is no longer active</option>
+                  )}
+                  {adminList.map(a => (
                     <option key={a.id} value={a.id}>{a.name}</option>
                   ))}
                 </select>
@@ -840,7 +657,7 @@ export const SupportManagementPage: React.FC = () => {
                 {selectedTicket.phone && <div><strong>Phone Number:</strong> {selectedTicket.phone}</div>}
                 <div><strong>Preferred Contact:</strong> {selectedTicket.preferred_contact}</div>
                 <div><strong>Ticket Category:</strong> {selectedTicket.category}</div>
-                <div><strong>Source Device:</strong> {selectedTicket.device || 'Desktop'} ({selectedTicket.browser || 'Unknown'})</div>
+                <div><strong>Source Device:</strong> {selectedTicket.device || 'Not recorded'}{selectedTicket.browser ? ` (${selectedTicket.browser})` : ''}</div>
               </div>
             </div>
 
@@ -848,7 +665,7 @@ export const SupportManagementPage: React.FC = () => {
             <div>
               <h3 style={{ fontSize: '16px', fontWeight: '700', marginBottom: '16px' }}>Conversation History</h3>
               
-              <div style={{
+              <div ref={chatRef} style={{
                 maxHeight: '380px',
                 overflowY: 'auto',
                 border: '1px solid var(--border)',
@@ -870,7 +687,7 @@ export const SupportManagementPage: React.FC = () => {
                 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-tertiary)', marginBottom: '6px', fontSize: '11px' }}>
                     <strong>{selectedTicket.full_name} &bull; Opening Message</strong>
-                    <span>{new Date(selectedTicket.created_at).toLocaleString()}</span>
+                    <span>{showDateTime(selectedTicket.created_at)}</span>
                   </div>
                   <p style={{ margin: 0, color: 'var(--text-primary)', whiteSpace: 'pre-wrap', lineHeight: 1.4 }}>{selectedTicket.description}</p>
                   
@@ -880,7 +697,9 @@ export const SupportManagementPage: React.FC = () => {
                 </div>
 
                 {/* List thread messages */}
-                {isLoadingDetails ? (
+                {!details.data && details.error ? (
+                  <LoadError message={details.error} onRetry={details.reload} />
+                ) : details.loading ? (
                   <div style={{ textAlign: 'center', padding: '24px' }}>
                     <svg className="animate-spin" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--primary)" strokeWidth="3" style={{ animation: 'spin 1s linear infinite' }}>
                       <circle cx="12" cy="12" r="10" stroke="rgba(0,0,0,0.1)"/>
@@ -889,7 +708,7 @@ export const SupportManagementPage: React.FC = () => {
                   </div>
                 ) : messages.length > 0 ? (
                   messages.map(m => {
-                    const isMe = isAdminRole(m.sender_role) || (m as any).sender === 'admin' || (m as any).sender_type === 'admin' || (selectedTicket && m.sender_id && selectedTicket.user_id && m.sender_id !== selectedTicket.user_id);
+                    const isMe = isAdminRole(m.sender_role) || Boolean(m.sender_id && selectedTicket.user_id && m.sender_id !== selectedTicket.user_id);
                     return (
                       <div
                         key={m.id}
@@ -906,7 +725,7 @@ export const SupportManagementPage: React.FC = () => {
                           marginBottom: '2px',
                           alignSelf: isMe ? 'flex-end' : 'flex-start'
                         }}>
-                          <strong>{m.sender_name || (isMe ? 'You' : 'User')}</strong> {isMe && '(Staff)'}
+                          <strong>{m.sender_name || 'Deleted account'}</strong> {isMe && '(Staff)'}
                         </div>
                         
                         <div style={{
@@ -931,7 +750,7 @@ export const SupportManagementPage: React.FC = () => {
                           marginTop: '2px',
                           alignSelf: isMe ? 'flex-end' : 'flex-start'
                         }}>
-                          {new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} &bull; {m.seen ? 'Read' : 'Delivered'}
+                          {showDateTime(m.created_at)} &bull; {m.seen ? 'Read' : 'Delivered'}
                         </div>
                       </div>
                     );
@@ -941,7 +760,6 @@ export const SupportManagementPage: React.FC = () => {
                     No replies yet.
                   </div>
                 )}
-                <div ref={chatBottomRef} />
               </div>
             </div>
 
@@ -955,7 +773,6 @@ export const SupportManagementPage: React.FC = () => {
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
                     style={{ flex: 1, minHeight: '60px', maxHeight: '120px' }}
-                    required
                   />
                   <button
                     type="submit"
@@ -997,7 +814,7 @@ export const SupportManagementPage: React.FC = () => {
                   type="file"
                   ref={replyFileInputRef}
                   onChange={handleFileChange}
-                  accept=".pdf,.docx,.png,.jpg,.jpeg"
+                  accept=".pdf,.png,.jpg,.jpeg,.webp"
                   style={{ display: 'none' }}
                 />
               </form>

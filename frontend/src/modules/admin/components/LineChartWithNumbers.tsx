@@ -99,9 +99,8 @@ export const LineChartWithNumbers: React.FC<LineChartWithNumbersProps> = ({
 
   const maxY = calcNiceMax(rawMax);
   
-  // Create unique Y-axis ticks to avoid React duplicate key warnings
-  const rawTicks = [0, Math.round(maxY * 0.25), Math.round(maxY * 0.5), Math.round(maxY * 0.75), maxY];
-  const yTicks = Array.from(new Set(rawTicks)).sort((a, b) => a - b);
+  // Every maximum above divides by 5, so the lines are evenly spaced whole numbers
+  const yTicks = [0, 1, 2, 3, 4, 5].map((step) => (maxY / 5) * step);
 
   // SVG Layout constants
   const svgWidth = 840;
@@ -127,7 +126,19 @@ export const LineChartWithNumbers: React.FC<LineChartWithNumbersProps> = ({
     return padTop + chartH - (clamped / maxY) * chartH;
   };
 
-  // Generate smooth cubic bezier SVG path
+  const keepBetween = (value: number, a: number, b: number) => Math.min(Math.max(value, Math.min(a, b)), Math.max(a, b));
+
+  /** Where the number of a point goes, or null when it would cover another number or the dates. The tooltip has them all. */
+  const getNumberY = (seriesIdx: number, idx: number): number | null => {
+    const y = getY(safeSeries[seriesIdx].data[idx]);
+    if (seriesIdx === 0) return y - 10;
+    const firstY = getY(safeSeries[0].data[idx]);
+    if (y === firstY) return null;
+    if (y > firstY && y + 16 <= padTop + chartH) return y + 16;
+    return Math.abs(y - firstY) >= 14 ? y - 10 : null;
+  };
+
+  // Generate smooth cubic bezier SVG path. The curve never goes past the two points it joins, so not below zero.
   const generateSmoothPath = (data: number[]) => {
     if (!Array.isArray(data) || data.length === 0) return '';
     const points = data.map((val, idx) => ({ x: getX(idx), y: getY(val) }));
@@ -141,10 +152,10 @@ export const LineChartWithNumbers: React.FC<LineChartWithNumbersProps> = ({
       const p3 = points[i + 2 < points.length ? i + 2 : i + 1];
 
       const cp1x = p1.x + (p2.x - p0.x) / 6;
-      const cp1y = p1.y + (p2.y - p0.y) / 6;
+      const cp1y = keepBetween(p1.y + (p2.y - p0.y) / 6, p1.y, p2.y);
 
       const cp2x = p2.x - (p3.x - p1.x) / 6;
-      const cp2y = p2.y - (p3.y - p1.y) / 6;
+      const cp2y = keepBetween(p2.y - (p3.y - p1.y) / 6, p1.y, p2.y);
 
       path += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
     }
@@ -261,7 +272,7 @@ export const LineChartWithNumbers: React.FC<LineChartWithNumbersProps> = ({
       <div style={{ position: 'relative', width: '100%', overflowX: 'auto', userSelect: 'none' }}>
         <svg
           viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-          style={{ width: '100%', height: 'auto', display: 'block', minWidth: '550px' }}
+          style={{ width: '100%', height: 'auto', display: 'block', minWidth: '420px' }}
           onMouseLeave={() => setHoverIndex(null)}
         >
           <defs>
@@ -372,19 +383,13 @@ export const LineChartWithNumbers: React.FC<LineChartWithNumbersProps> = ({
 
           {/* Data Points with Clear Numbers Above Points */}
           {safeSeries.map((s, seriesIdx) => {
-            const isSingleSeries = safeSeries.length === 1;
             return s.data.map((val, idx) => {
               if (idx >= numPoints) return null;
               const x = getX(idx);
               const y = getY(val);
               const isHovered = hoverIndex === idx;
 
-              // Calculate vertical offset for text labels to prevent multi-series overlap
-              const textY = isSingleSeries 
-                ? y - 10 
-                : seriesIdx === 0 
-                  ? y - 10 
-                  : y + (val === 0 ? 16 : -10);
+              const textY = getNumberY(seriesIdx, idx);
 
               return (
                 <g key={`pt-${s.key}-${idx}`}>
@@ -409,8 +414,7 @@ export const LineChartWithNumbers: React.FC<LineChartWithNumbersProps> = ({
                     strokeWidth="2.5"
                   />
 
-                  {/* NUMBERS ABOVE POINT - Always clearly visible */}
-                  <text
+                  {textY !== null && <text
                     x={x}
                     y={textY}
                     textAnchor="middle"
@@ -420,7 +424,7 @@ export const LineChartWithNumbers: React.FC<LineChartWithNumbersProps> = ({
                     style={{ pointerEvents: 'none' }}
                   >
                     {val}
-                  </text>
+                  </text>}
                 </g>
               );
             });

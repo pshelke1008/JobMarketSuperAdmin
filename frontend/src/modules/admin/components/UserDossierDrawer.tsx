@@ -1,5 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { isAdminRole } from '../../../types';
+import { showDate, showDateTime } from '../../../utils/adminDates';
+import { getJobStatus, JOB_STATUS_LABELS } from '../../../utils/jobStatus';
 import {
   Activity,
   FileText,
@@ -20,7 +22,6 @@ import {
   ShieldCheck,
   ShieldAlert,
   Trash2,
-  KeyRound,
   Eye,
   Building2,
   Phone,
@@ -32,7 +33,7 @@ import {
   Globe,
   Layers
 } from 'lucide-react';
-import { getInitials, formatSalaryRange, safeWebLink } from '../../../utils/helpers';
+import { copyToClipboard, getInitials, formatSalaryRange, isYearlySalary, safeWebLink } from '../../../utils/helpers';
 
 export type DossierTab = 'overview' | 'activity' | 'applications' | 'saved_jobs' | 'support_tickets';
 
@@ -42,7 +43,6 @@ interface UserDossierDrawerProps {
   loading: boolean;
   userData: any;
   onStatusChange: (userId: string, newStatus: 'ACTIVE' | 'INACTIVE' | 'BLOCKED', userName?: string) => void;
-  onResetPassword: (userId: string, userName?: string) => void;
   onDeleteUser: (userId: string, userName?: string) => void;
   onViewResume: (resume: any, userId: string) => void;
 }
@@ -53,7 +53,6 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
   loading,
   userData,
   onStatusChange,
-  onResetPassword,
   onDeleteUser,
   onViewResume,
 }) => {
@@ -63,8 +62,8 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
   const [appStatusFilter, setAppStatusFilter] = useState<string>('ALL');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const copyToClipboard = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
+  const copyText = async (text: string, id: string) => {
+    if (!(await copyToClipboard(text))) return;
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
   };
@@ -220,7 +219,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                     textTransform: 'uppercase',
                   }}
                 >
-                  {profile.role === 'candidate' ? 'Worker' : profile.role || 'User'}
+                  {profile.role === 'candidate' ? 'Worker' : isAdminRole(profile.role) ? 'Admin' : profile.role || 'User'}
                 </span>
                 <span
                   style={{
@@ -243,7 +242,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                     border: '1px solid currentColor',
                   }}
                 >
-                  {profile.status || 'ACTIVE'}
+                  {profile.status || '—'}
                 </span>
                 {profile.aadhaar_verified && (
                   <span
@@ -453,7 +452,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                       <span>Account Information</span>
                       <button
                         type="button"
-                        onClick={() => copyToClipboard(profile.id, 'user_id')}
+                        onClick={() => copyText(profile.id, 'user_id')}
                         style={{
                           background: 'transparent',
                           border: 'none',
@@ -497,13 +496,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                           JOINED DATE
                         </span>
                         <strong style={{ color: '#0F172A' }}>
-                          {profile.created_at
-                            ? new Date(profile.created_at).toLocaleDateString('en-IN', {
-                                day: 'numeric',
-                                month: 'short',
-                                year: 'numeric',
-                              })
-                            : '—'}
+                          {showDate(profile.created_at)}
                         </strong>
                       </div>
                       <div>
@@ -581,7 +574,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                               SHIFT & LOGISTICS
                             </span>
                             <span>
-                              {profile.preferred_shift || 'Any'}
+                              {profile.preferred_shift || 'Not given'}
                               {profile.requires_bus ? ' • Bus Req.' : ''}
                               {profile.requires_accommodation ? ' • Acc. Req.' : ''}
                             </span>
@@ -767,7 +760,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                               <FileText size={18} color="#1B4FDF" />
                               <span style={{ fontSize: '13px', fontWeight: 600, color: '#0F172A' }}>
-                                {profile.resume.name || 'Resume.pdf'}
+                                {profile.resume.name || 'Unnamed resume'}
                               </span>
                               {profile.resume.size && (
                                 <span style={{ fontSize: '11px', color: '#64748B' }}>
@@ -849,20 +842,20 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                             GST NUMBER
                           </span>
                           <strong style={{ color: '#0F172A' }}>
-                            {profile.gst_number || 'Unregistered'}
+                            {profile.gst_number || 'Not provided'}
                           </strong>
                         </div>
                         <div>
                           <span style={{ color: '#64748B', display: 'block', fontSize: '11px' }}>
                             INDUSTRY / SECTOR
                           </span>
-                          <strong>{profile.industry || 'Manufacturing'}</strong>
+                          <strong>{profile.industry || '—'}</strong>
                         </div>
                         <div>
                           <span style={{ color: '#64748B', display: 'block', fontSize: '11px' }}>
                             MIDC / LOCATION
                           </span>
-                          <strong>{profile.midc_zone || profile.location || 'Pune / Chakan'}</strong>
+                          <strong>{profile.midc_zone || profile.location || '—'}</strong>
                         </div>
                         <div>
                           <span style={{ color: '#64748B', display: 'block', fontSize: '11px' }}>
@@ -988,15 +981,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                       {filteredActivities.map((act: any) => {
-                        const dateStr = act.timestamp
-                          ? new Date(act.timestamp).toLocaleString('en-IN', {
-                              day: 'numeric',
-                              month: 'short',
-                              year: 'numeric',
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })
-                          : '—';
+                        const dateStr = showDateTime(act.timestamp);
 
                         const getBadgeStyle = () => {
                           if (act.status === 'error') {
@@ -1050,7 +1035,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                                     textTransform: 'uppercase',
                                   }}
                                 >
-                                  {act.type || 'SYSTEM'}
+                                  {act.type || '—'}
                                 </span>
                                 <strong
                                   style={{
@@ -1259,7 +1244,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                                     margin: 0,
                                   }}
                                 >
-                                  {app.job_title || 'Job Application'}
+                                  {app.job_title || 'Job no longer available'}
                                 </h4>
                                 <div
                                   style={{
@@ -1272,11 +1257,11 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                                     flexWrap: 'wrap',
                                   }}
                                 >
-                                  <span>🏢 {app.job_company || 'Employer'}</span>
+                                  <span>🏢 {app.job_company || '—'}</span>
                                   {app.job_location && <span>📍 {app.job_location}</span>}
                                   <span>
                                     💰 {formatSalaryRange(app.salary_min, app.salary_max)}
-                                    {((Number(app.salary_min) || 0) > 0 || (Number(app.salary_max) || 0) > 0) ? '/mo' : ''}
+                                    {isYearlySalary(app.salary_min, app.salary_max) ? '/yr' : ((Number(app.salary_min) || 0) > 0 || (Number(app.salary_max) || 0) > 0) ? '/mo' : ''}
                                   </span>
                                 </div>
                               </div>
@@ -1294,7 +1279,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                                   whiteSpace: 'nowrap',
                                 }}
                               >
-                                {app.status || 'applied'}
+                                {app.status || '—'}
                               </span>
                             </div>
 
@@ -1315,13 +1300,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                             >
                               <span>
                                 Applied:{' '}
-                                {app.applied_at
-                                  ? new Date(app.applied_at).toLocaleDateString('en-IN', {
-                                      day: 'numeric',
-                                      month: 'short',
-                                      year: 'numeric',
-                                    })
-                                  : '—'}
+                                {showDate(app.applied_at)}
                               </span>
 
                               {app.interview_date && (
@@ -1468,7 +1447,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                                   margin: 0,
                                 }}
                               >
-                                {sj.title || 'Untitled Job'}
+                                {sj.title || 'Job no longer available'}
                               </h4>
                               <div
                                 style={{
@@ -1481,11 +1460,11 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                                   flexWrap: 'wrap',
                                 }}
                               >
-                                <span>🏢 {sj.company || 'Employer'}</span>
+                                <span>🏢 {sj.company || '—'}</span>
                                 {sj.location && <span>📍 {sj.location}</span>}
                                 <span>
                                   💰 {formatSalaryRange(sj.salary_min, sj.salary_max)}
-                                  {((Number(sj.salary_min) || 0) > 0 || (Number(sj.salary_max) || 0) > 0) ? '/mo' : ''}
+                                  {isYearlySalary(sj.salary_min, sj.salary_max) ? '/yr' : ((Number(sj.salary_min) || 0) > 0 || (Number(sj.salary_max) || 0) > 0) ? '/mo' : ''}
                                 </span>
                                 {sj.job_type && <span>⏱ {sj.job_type}</span>}
                               </div>
@@ -1502,7 +1481,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                                 textTransform: 'uppercase',
                               }}
                             >
-                              {sj.job_status || 'ACTIVE'}
+                              {sj.job_id ? JOB_STATUS_LABELS[getJobStatus({ status: sj.job_status, is_live: sj.is_live })] : '—'}
                             </span>
                           </div>
 
@@ -1520,18 +1499,12 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                           >
                             <span>
                               Saved on:{' '}
-                              {sj.saved_at
-                                ? new Date(sj.saved_at).toLocaleDateString('en-IN', {
-                                    day: 'numeric',
-                                    month: 'short',
-                                    year: 'numeric',
-                                  })
-                                : '—'}
+                              {showDate(sj.saved_at)}
                             </span>
                             {sj.job_id && (
                               <button
                                 type="button"
-                                onClick={() => copyToClipboard(sj.job_id, `job_${sj.saved_id}`)}
+                                onClick={() => copyText(sj.job_id, `job_${sj.saved_id}`)}
                                 style={{
                                   background: 'transparent',
                                   border: 'none',
@@ -1672,7 +1645,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                                       textTransform: 'uppercase',
                                     }}
                                   >
-                                    {t.priority || 'medium'} priority
+                                    {t.priority || '—'} priority
                                   </span>
                                   <span
                                     style={{
@@ -1743,15 +1716,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                             >
                               <span>
                                 Created:{' '}
-                                {t.created_at
-                                  ? new Date(t.created_at).toLocaleString('en-IN', {
-                                      day: 'numeric',
-                                      month: 'short',
-                                      year: 'numeric',
-                                      hour: '2-digit',
-                                      minute: '2-digit',
-                                    })
-                                  : '—'}
+                                {showDateTime(t.created_at)}
                               </span>
 
                               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -1760,7 +1725,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                                 )}
                                 <button
                                   type="button"
-                                  onClick={() => copyToClipboard(t.ticket_number, `tkt_${t.id}`)}
+                                  onClick={() => copyText(t.ticket_number, `tkt_${t.id}`)}
                                   style={{
                                     background: 'transparent',
                                     border: 'none',
@@ -1843,21 +1808,6 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                   Block Account
                 </button>
               )}
-
-              <button
-                type="button"
-                className="btn btn-outline"
-                onClick={() => onResetPassword(profile.id, profile.name)}
-                style={{
-                  borderRadius: 0,
-                  padding: '8px 16px',
-                  fontSize: '13px',
-                  fontWeight: 700,
-                }}
-              >
-                <KeyRound size={14} style={{ marginRight: '6px' }} />
-                Reset Password
-              </button>
 
               <button
                 type="button"

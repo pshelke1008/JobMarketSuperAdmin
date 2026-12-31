@@ -1,5 +1,6 @@
 export type UserRole = 'candidate' | 'employer' | 'admin' | 'superadmin' | 'super_admin' | 'recruiter';
 
+/** Every admin has the same access. Older accounts may be stored as 'superadmin' or 'super_admin'. */
 export const isAdminRole = (role?: string | null): boolean =>
   ['admin', 'superadmin', 'super_admin'].includes((role || '').toLowerCase().trim());
 export type JobType = 'Full-Time' | 'Part-Time' | 'Contract' | 'Apprenticeship' | 'Freelance';

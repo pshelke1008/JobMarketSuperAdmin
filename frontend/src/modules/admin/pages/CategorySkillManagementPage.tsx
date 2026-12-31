@@ -1,14 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { AdminApiService } from '../services/adminApi';
 import { useToast } from '../../../hooks/useToast';
+import { LoadError } from '../components/ListParts';
+import { useLiveData } from '../hooks/useLiveData';
 import { CategoryIcon } from '../../../components/icons/CategoryIcon';
 import { AdminConfirmationModal } from '../components/AdminConfirmationModal';
 
 export const CategorySkillManagementPage: React.FC = () => {
-  const [categories, setCategories] = useState<any[]>([]);
-  const [skills, setSkills] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-
+  const { data, error, loading, reload: fetchData } = useLiveData(async () => {
+    const [categories, skills] = await Promise.all([AdminApiService.getCategories(), AdminApiService.getSkills()]);
+    return { categories: categories as any[], skills: skills as any[] };
+  }, 'lists');
+  const categories = data?.categories || [];
+  const skills = data?.skills || [];
   // Forms states
   const [catName, setCatName] = useState('');
   const [skillName, setSkillName] = useState('');
@@ -26,26 +30,6 @@ export const CategorySkillManagementPage: React.FC = () => {
     name: string;
   }>({ isOpen: false, type: null, id: '', name: '' });
   const [isDeletingItem, setIsDeletingItem] = useState(false);
-
-  const fetchData = async () => {
-    try {
-      setLoading(true);
-      const [catsRes, skillsRes] = await Promise.all([
-        AdminApiService.getCategories(),
-        AdminApiService.getSkills()
-      ]);
-      setCategories(catsRes || []);
-      setSkills(skillsRes || []);
-    } catch (err: any) {
-      showToast('Failed to fetch categories & skills', 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchData();
-  }, []);
 
   const handleAddCategory = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -80,7 +64,8 @@ export const CategorySkillManagementPage: React.FC = () => {
   };
 
   const handleEditClick = (type: 'cat' | 'skill', item: any) => {
-    setEditingItem({ type, ...item });
+    // The form knows two states. Older categories are stored as APPROVED, which means active.
+    setEditingItem({ type, ...item, status: item.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE' });
   };
 
   const handleUpdateItem = async (e: React.FormEvent) => {
@@ -89,7 +74,7 @@ export const CategorySkillManagementPage: React.FC = () => {
       if (editingItem.type === 'cat') {
         await AdminApiService.updateCategory(editingItem.id, {
           name: editingItem.name,
-          icon: editingItem.icon,
+          icon: editingItem.icon || '💼',
           status: editingItem.status
         });
         showToast('Category updated', 'success');
@@ -154,11 +139,14 @@ export const CategorySkillManagementPage: React.FC = () => {
         <p style={{ color: '#64748b', marginTop: '6px', fontSize: '14.5px' }}>Configure standard industrial trades, professional capabilities, and icons</p>
       </div>
 
+      {data && error && <LoadError stale message={error} onRetry={fetchData} />}
       {loading ? (
         <div style={{ padding: '40px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <div style={{ height: '100px', background: '#e2e8f0', borderRadius: '8px', animation: 'pulse 1.5s infinite' }}></div>
           <div style={{ height: '300px', background: '#e2e8f0', borderRadius: '8px', animation: 'pulse 1.5s infinite' }}></div>
         </div>
+      ) : !data ? (
+        <div className="admin-card"><LoadError message={error || ''} onRetry={fetchData} /></div>
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(480px, 1fr))', gap: '24px' }}>
           
@@ -245,6 +233,9 @@ export const CategorySkillManagementPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody>
+                    {officialCategories.length === 0 && (
+                      <tr><td colSpan={4} style={{ padding: '24px', textAlign: 'center', color: 'var(--text-secondary)' }}>No categories yet. Add the first one above.</td></tr>
+                    )}
                     {officialCategories.map((c) => (
                       <tr key={c.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                         <td style={{ padding: '14px 16px' }}>
@@ -253,15 +244,15 @@ export const CategorySkillManagementPage: React.FC = () => {
                         <td style={{ padding: '14px 16px', fontSize: '14px', fontWeight: '700', color: '#0f172a' }}>{c.name}</td>
                         <td style={{ padding: '14px 16px' }}>
                           <span style={{ 
-                            background: c.status === 'ACTIVE' ? '#dcfce7' : '#fee2e2', 
-                            color: c.status === 'ACTIVE' ? '#15803d' : '#b91c1c', 
+                            background: c.status !== 'INACTIVE' ? '#dcfce7' : '#fee2e2', 
+                            color: c.status !== 'INACTIVE' ? '#15803d' : '#b91c1c', 
                             padding: '4px 10px', 
                             borderRadius: '6px', 
                             fontSize: '11px', 
                             fontWeight: '800', 
                             letterSpacing: '0.5px' 
                           }}>
-                            {c.status || 'ACTIVE'}
+                            {c.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE'}
                           </span>
                         </td>
                         <td style={{ padding: '14px 16px', textAlign: 'right' }}>
@@ -337,20 +328,23 @@ export const CategorySkillManagementPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody>
+                    {skills.length === 0 && (
+                      <tr><td colSpan={3} style={{ padding: '24px', textAlign: 'center', color: 'var(--text-secondary)' }}>No skills yet. Add the first one above.</td></tr>
+                    )}
                     {skills.map((s) => (
                       <tr key={s.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                         <td style={{ padding: '14px 16px', fontSize: '14px', fontWeight: '700', color: '#0f172a' }}>{s.name}</td>
                         <td style={{ padding: '14px 16px' }}>
                           <span style={{ 
-                            background: s.status === 'ACTIVE' || !s.status ? '#dcfce7' : '#fee2e2', 
-                            color: s.status === 'ACTIVE' || !s.status ? '#15803d' : '#b91c1c', 
+                            background: s.status !== 'INACTIVE' ? '#dcfce7' : '#fee2e2', 
+                            color: s.status !== 'INACTIVE' ? '#15803d' : '#b91c1c', 
                             padding: '4px 10px', 
                             borderRadius: '6px', 
                             fontSize: '11px', 
                             fontWeight: '800', 
                             letterSpacing: '0.5px' 
                           }}>
-                            {s.status || 'ACTIVE'}
+                            {s.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE'}
                           </span>
                         </td>
                         <td style={{ padding: '14px 16px', textAlign: 'right' }}>

@@ -3,8 +3,13 @@ import { Outlet, useNavigate, useLocation, Link, Navigate } from 'react-router-d
 import { useAuth } from '../../../hooks/useAuth';
 import { useToast } from '../../../hooks/useToast';
 import { apiFetch } from '../../../utils/api';
+import { getInitials } from '../../../utils/helpers';
+import { useLiveData } from '../hooks/useLiveData';
+import { AdminApiService } from '../services/adminApi';
 import { hasSession } from '../../../utils/session';
 import { isAdminRole } from '../../../types';
+import logo from '../../../assets/logo/logo.svg';
+import mark from '../../../assets/logo/mark.svg';
 import '../styles/admin.css';
 
 export const AdminLayout: React.FC = () => {
@@ -13,10 +18,15 @@ export const AdminLayout: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
-  const [pendingBannerCount, setPendingBannerCount] = useState<number>(0);
-  const [pendingJobCount, setPendingJobCount] = useState<number>(0);
-  const [pendingReportCount, setPendingReportCount] = useState<number>(0);
-  const [platformSettings, setPlatformSettings] = useState<{ logo_url?: string; platform_name?: string }>({});
+  // The waiting counts beside the menu items, and the name and logo above them
+  const isAdmin = Boolean(currentUser && isAdminRole(currentUser.role));
+  const waiting = useLiveData(() => AdminApiService.getPendingCounts(), 'waiting', { enabled: isAdmin });
+  const branding = useLiveData<{ logo_url?: string; platform_name?: string }>(async () => {
+    const res = await apiFetch('/api/v1/settings');
+    if (!res.ok) throw new Error('The settings could not be loaded');
+    return (await res.json()).data;
+  }, 'branding', { everyMs: 60_000, enabled: isAdmin });
+  const platformSettings = branding.data || {};
 
   // Enforce ADMIN role check on mount and update
   useEffect(() => {
@@ -27,74 +37,18 @@ export const AdminLayout: React.FC = () => {
     }
   }, [currentUser, showToast]);
 
-  // Fetch real-time pending moderation metrics for sidebar badge indicators
-  const fetchPendingCounts = async () => {
-    try {
-      const [adsRes, dashRes, settingsRes, reportsRes] = await Promise.all([
-        apiFetch('/api/v1/admin/advertisements/analytics').catch(() => null),
-        apiFetch('/api/v1/admin/dashboard').catch(() => null),
-        apiFetch('/api/v1/settings').catch(() => null),
-        apiFetch('/api/v1/admin/reports?status=PENDING&limit=1').catch(() => null),
-      ]);
-
-      if (adsRes && adsRes.ok) {
-        const json = await adsRes.json();
-        if (json.success && json.data) {
-          setPendingBannerCount(json.data.pending_approval || 0);
-        }
-      }
-
-      if (dashRes && dashRes.ok) {
-        const json = await dashRes.json();
-        if (json.success && json.data && json.data.stats) {
-          setPendingJobCount(json.data.stats.pending_jobs || 0);
-        }
-      }
-
-      if (settingsRes && settingsRes.ok) {
-        const json = await settingsRes.json();
-        if (json.success && json.data) {
-          setPlatformSettings({
-            logo_url: json.data.logo_url || '',
-            platform_name: json.data.platform_name || ''
-          });
-        }
-      }
-      if (reportsRes && reportsRes.ok) {
-        const json = await reportsRes.json();
-        const repCount = json.total ?? (json.data && json.data.total) ?? 0;
-        setPendingReportCount(repCount);
-      }
-    } catch (err) {
-      console.error('Failed to sync admin badge counts', err);
-    }
-  };
-
+  const { reload: reloadWaiting } = waiting;
+  const { reload: reloadBranding } = branding;
   useEffect(() => {
-    if (!currentUser) return;
-    fetchPendingCounts();
-
-    const handleUpdate = () => fetchPendingCounts();
-    window.addEventListener('notifications-updated', handleUpdate);
-    window.addEventListener('banner-count-updated', handleUpdate);
-    window.addEventListener('reports-count-updated', handleUpdate);
-    window.addEventListener('settings-updated', handleUpdate);
-
-    // Live background polling every 20s
-    const pollInterval = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        fetchPendingCounts();
-      }
-    }, 20000);
-
+    if (!isAdmin) return;
+    const changes = ['notifications-updated', 'jobs-count-updated', 'banner-count-updated', 'reports-count-updated'];
+    changes.forEach((name) => window.addEventListener(name, reloadWaiting));
+    window.addEventListener('settings-updated', reloadBranding);
     return () => {
-      window.removeEventListener('notifications-updated', handleUpdate);
-      window.removeEventListener('banner-count-updated', handleUpdate);
-      window.removeEventListener('reports-count-updated', handleUpdate);
-      window.removeEventListener('settings-updated', handleUpdate);
-      clearInterval(pollInterval);
+      changes.forEach((name) => window.removeEventListener(name, reloadWaiting));
+      window.removeEventListener('settings-updated', reloadBranding);
     };
-  }, [currentUser?.id]);
+  }, [isAdmin, reloadWaiting, reloadBranding]);
 
   const signedIn = hasSession();
   if (!signedIn) {
@@ -137,6 +91,7 @@ export const AdminLayout: React.FC = () => {
     if (path.includes('/settings')) return 'System Settings';
     if (path.includes('/support')) return 'Support Tickets';
     if (path.includes('/broadcast')) return 'Broadcast Notifications';
+    if (path.includes('/audit')) return 'Activity Log';
     return 'Admin';
   };
 
@@ -259,6 +214,15 @@ export const AdminLayout: React.FC = () => {
           )
         },
         {
+          label: 'Activity Log',
+          path: '/admin/audit',
+          icon: (
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/><path d="M12 7v5l4 2"/>
+            </svg>
+          )
+        },
+        {
           label: 'System Settings',
           path: '/admin/settings',
           icon: (
@@ -277,22 +241,22 @@ export const AdminLayout: React.FC = () => {
       <aside className={`admin-sidebar ${collapsed ? 'collapsed' : ''}`}>
         <div className="sidebar-header">
           <div className="sidebar-brand" onClick={() => navigate('/admin/dashboard')}>
-            <img
-              src={platformSettings.logo_url || '/logo.png'}
-              alt={platformSettings.platform_name || 'GreatKaam'}
-              className="sidebar-brand-logo"
-              onError={(e) => {
-                // Fallback: hide broken image and show the GK badge
-                e.currentTarget.style.display = 'none';
-                const badge = e.currentTarget.nextElementSibling as HTMLElement;
-                if (badge) badge.style.display = 'flex';
-              }}
-            />
-            {/* Hidden fallback badge — shows only if image fails */}
-            <div className="sidebar-logo-badge" style={{ display: 'none' }}>
-              GK
-            </div>
-            <span className="sidebar-brand-text">{platformSettings.platform_name || 'GreatKaam'}</span>
+            {platformSettings.logo_url || (platformSettings.platform_name && platformSettings.platform_name !== 'GreatKaam') ? (
+              <>
+                {/* An uploaded logo or another name from Settings */}
+                <img
+                  src={platformSettings.logo_url || mark}
+                  alt=""
+                  className="sidebar-brand-logo"
+                  onError={(e) => {
+                    if (!e.currentTarget.src.endsWith(mark)) e.currentTarget.src = mark;
+                  }}
+                />
+                <span className="sidebar-brand-text">{platformSettings.platform_name || 'GreatKaam'}</span>
+              </>
+            ) : (
+              <span className="sidebar-brand-full"><img src={logo} alt="GreatKaam" width={164} height={26} /></span>
+            )}
           </div>
           <button className="sidebar-collapse-btn" onClick={() => setCollapsed(!collapsed)} aria-label="Toggle sidebar">
             {collapsed ? (
@@ -310,9 +274,9 @@ export const AdminLayout: React.FC = () => {
               {group.items.map(item => {
                 const isActive = location.pathname === item.path || (item.path !== '/admin/dashboard' && location.pathname.startsWith(item.path));
                 let badgeCount = 0;
-                if (item.path === '/admin/advertisements') badgeCount = pendingBannerCount;
-                if (item.path === '/admin/job-approvals') badgeCount = pendingJobCount;
-                if (item.path === '/admin/reports') badgeCount = pendingReportCount;
+                if (item.path === '/admin/advertisements') badgeCount = waiting.data?.advertisements ?? 0;
+                if (item.path === '/admin/job-approvals') badgeCount = waiting.data?.jobs ?? 0;
+                if (item.path === '/admin/reports') badgeCount = waiting.data?.reports ?? 0;
 
                 return (
                   <button
@@ -393,7 +357,7 @@ export const AdminLayout: React.FC = () => {
               <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>{currentUser.email}</span>
             </div>
             <div className="sidebar-brand-logo" style={{ width: '38px', height: '38px', borderRadius: '50%', background: 'var(--primary)', color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 'bold' }}>
-              {currentUser.name[0]}
+              {getInitials(currentUser.name || currentUser.email)[0]}
             </div>
           </div>
         </header>

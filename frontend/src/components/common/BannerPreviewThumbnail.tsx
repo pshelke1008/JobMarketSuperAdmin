@@ -23,6 +23,20 @@ interface BannerPreviewThumbnailProps {
   showHoverEffect?: boolean;
 }
 
+/** The banner's own picture. When it is missing or cannot be loaded it says so, and never shows another picture. */
+export const BannerImage: React.FC<{ src?: string | null; alt: string; style: React.CSSProperties; compact?: boolean }> = ({ src, alt, style, compact }) => {
+  const [failed, setFailed] = React.useState<string | null>(null);
+  const uri = src?.trim();
+  if (uri && failed !== uri) return <img src={uri} alt={alt} onError={() => setFailed(uri)} style={style} />;
+  return (
+    <div role="img" aria-label="Image missing" style={{ ...style, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', background: '#334155' }}>
+      <span style={{ color: '#E2E8F0', fontSize: compact ? '7px' : '12px', fontWeight: 600, padding: '0 8px', position: 'relative', zIndex: 3 }}>
+        {uri ? 'Image could not be loaded' : 'No image'}
+      </span>
+    </div>
+  );
+};
+
 export const BannerPreviewThumbnail: React.FC<BannerPreviewThumbnailProps> = ({
   ad,
   width = '140px',
@@ -33,18 +47,10 @@ export const BannerPreviewThumbnail: React.FC<BannerPreviewThumbnailProps> = ({
   className,
   showHoverEffect = true
 }) => {
-  const [imageError, setImageError] = React.useState(false);
-
-  const rawUri = ad.banner_image?.trim();
-  const validUri =
-    !imageError && rawUri && rawUri.length > 5
-      ? rawUri
-      : 'https://images.unsplash.com/photo-1581091226825-a6a2a5aee158?auto=format&fit=crop&w=800&q=80';
-
-  const badgeText = (ad.advertisement_type || 'PROMOTIONAL').replace(/_/g, ' ');
-  const titleText = ad.title || 'Untitled Banner';
-  const descText = ad.description || (ad.company_name ? `${ad.company_name} hiring drive` : 'Industrial job opening & spot interview');
-  const btnText = ad.button_text || 'Apply Now';
+  const badgeText = (ad.advertisement_type || '').replace(/_/g, ' ');
+  const titleText = ad.title || '';
+  const descText = ad.description || '';
+  const btnText = ad.button_text || 'Learn More';
   const endDate = ad.end_date ? Date.parse(ad.end_date) : Number.NaN;
   const isExpired = ad.status === 'EXPIRED' || (Number.isFinite(endDate) && endDate <= Date.now());
 
@@ -75,10 +81,10 @@ export const BannerPreviewThumbnail: React.FC<BannerPreviewThumbnailProps> = ({
       title={`${titleText} - Click to view`}
     >
       {/* Background Image */}
-      <img
-        src={validUri}
+      <BannerImage
+        src={ad.banner_image}
         alt={titleText}
-        onError={() => setImageError(true)}
+        compact={isCompact}
         style={{
           position: 'absolute',
           top: 0,

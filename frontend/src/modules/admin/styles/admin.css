@@ -63,21 +63,13 @@
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
 }
 
-.sidebar-logo-badge {
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
-  background: var(--primary, #3b82f6);
-  color: #ffffff;
-  font-size: 13px;
-  font-weight: 800;
-  letter-spacing: 0.5px;
+/* The logo keeps its own colours, so it sits on white in the blue sidebar */
+.sidebar-brand-full {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  box-shadow: 0 4px 12px rgba(59, 130, 246, 0.35);
-  user-select: none;
+  background: #ffffff;
+  border-radius: 8px;
+  padding: 8px 10px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
 }
 
 .sidebar-brand-text {
@@ -545,7 +537,7 @@
 
 .admin-table th {
   background: var(--border-light);
-  padding: var(--space-4) var(--space-6);
+  padding: var(--space-4) var(--space-3);
   font-weight: var(--fw-semibold);
   color: var(--text-secondary);
   border-bottom: 1px solid var(--border);
@@ -553,10 +545,19 @@
 }
 
 .admin-table td {
-  padding: var(--space-4) var(--space-6);
+  padding: var(--space-4) var(--space-3);
   border-bottom: 1px solid var(--border);
   color: var(--text-primary);
   vertical-align: middle;
+}
+
+/* Only the outer edges get the wide space, so the action buttons fit beside the menu on a laptop screen */
+.admin-table :is(th, td):first-child {
+  padding-left: var(--space-6);
+}
+
+.admin-table :is(th, td):last-child {
+  padding-right: var(--space-6);
 }
 
 .admin-table tbody tr {

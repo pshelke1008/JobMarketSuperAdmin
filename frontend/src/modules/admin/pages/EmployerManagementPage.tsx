@@ -1,181 +1,35 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useState } from 'react';
 import { AdminApiService } from '../services/adminApi';
-import { useToast } from '../../../hooks/useToast';
-import { getInitials, formatNumber, formatSalaryRange } from '../../../utils/helpers';
+import { formatSalaryRange, safeWebLink } from '../../../utils/helpers';
+import { showDate } from '../../../utils/adminDates';
+import { getJobStatus, JOB_STATUS_CLASSES, JOB_STATUS_LABELS } from '../../../utils/jobStatus';
 import { CompanyDefaultLogo } from '../../../components/company/CompanyDefaultLogo';
-import {
-  Eye,
-  Building2,
-  Mail,
-  Phone,
-  Globe,
-  MapPin,
-  Calendar,
-  Briefcase,
-  UserCheck,
-  X,
-  CheckCircle2,
-  XCircle,
-  ExternalLink,
-  ShieldAlert,
-  ShieldCheck
-} from 'lucide-react';
-import { AdminConfirmationModal } from '../components/AdminConfirmationModal';
+import { ListState, TablePager } from '../components/ListParts';
+import { useAccountActions } from '../hooks/useAccountActions';
+import { useLiveData } from '../hooks/useLiveData';
+import { Eye, Building2, Globe, MapPin, Briefcase, UserCheck, X } from 'lucide-react';
+
+const LIMIT = 10;
 
 export const EmployerManagementPage: React.FC = () => {
-  const [employers, setEmployers] = useState<any[]>([]);
-  const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [limit] = useState(10);
-  const [loading, setLoading] = useState(true);
+  const [searchText, setSearchText] = useState('');
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
 
-  // Drawer state
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [selectedEmployer, setSelectedEmployer] = useState<any>(null);
-  const [drawerLoading, setDrawerLoading] = useState(false);
-
-  // In-Screen Professional Confirmation Modal State
-  const [confirmModal, setConfirmModal] = useState<{
-    isOpen: boolean;
-    title: string;
-    message: React.ReactNode;
-    confirmText?: string;
-    cancelText?: string;
-    variant?: 'danger' | 'warning' | 'primary' | 'success' | 'info';
-    icon?: React.ReactNode;
-    loading?: boolean;
-    showCancel?: boolean;
-    onConfirm: () => void | Promise<void>;
-  }>({
-    isOpen: false,
-    title: '',
-    message: '',
-    onConfirm: () => {},
-  });
-
-  const { showToast } = useToast();
-
-  const fetchEmployers = useCallback(async () => {
-    try {
-      setLoading(true);
-      const res = await AdminApiService.getEmployers({
-        page,
-        limit,
-        search,
-        status
-      });
-      setEmployers(res.data || []);
-      setTotal(res.total || 0);
-    } catch (err: any) {
-      showToast('Failed to fetch employers list', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [page, limit, search, status, showToast]);
-
-  useEffect(() => {
-    fetchEmployers();
-  }, [page, status]);
+  const query = { search, status, page, limit: LIMIT };
+  const { data, error, loading, reload } = useLiveData<any>(() => AdminApiService.getEmployers(query), JSON.stringify(query));
+  const employers: any[] = data?.data || [];
+  const {
+    profile: selectedEmployer, profileOpen, profileLoading, openProfile, closeProfile, changeStatus, dialog,
+  } = useAccountActions('employer', reload);
+  const website = safeWebLink(selectedEmployer?.profile.website);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setSearch(searchText.trim());
     setPage(1);
-    fetchEmployers();
-  };
-
-  const handleOpenDrawer = async (userId: string) => {
-    try {
-      setDrawerLoading(true);
-      setDrawerOpen(true);
-      const data = await AdminApiService.getUser(userId);
-      setSelectedEmployer(data);
-    } catch (err: any) {
-      showToast(err.message || 'Failed to fetch employer profile', 'error');
-    } finally {
-      setDrawerLoading(false);
-    }
-  };
-
-  const handleStatusChange = (userId: string, newStatus: 'ACTIVE' | 'INACTIVE' | 'BLOCKED', employerName?: string) => {
-    const nameStr = employerName || (selectedEmployer?.profile?.id === userId ? selectedEmployer.profile.name : '') || 'this employer';
-    
-    if (newStatus === 'BLOCKED') {
-      setConfirmModal({
-        isOpen: true,
-        title: 'Block Employer Account?',
-        icon: <ShieldAlert size={28} />,
-        variant: 'danger',
-        confirmText: 'Yes, Block Employer',
-        cancelText: 'Cancel',
-        message: (
-          <div>
-            Are you sure you want to block <strong>"{nameStr}"</strong>?
-            <br />
-            The employer will be blocked from posting jobs, accessing applicants, and managing company listings.
-          </div>
-        ),
-        onConfirm: async () => {
-          setConfirmModal(prev => ({ ...prev, loading: true }));
-          try {
-            await AdminApiService.updateUserStatus(userId, 'BLOCKED');
-            showToast('Employer status successfully updated to BLOCKED', 'success');
-            if (selectedEmployer && selectedEmployer.profile.id === userId) {
-              setSelectedEmployer({
-                ...selectedEmployer,
-                profile: {
-                  ...selectedEmployer.profile,
-                  status: 'BLOCKED'
-                }
-              });
-            }
-            fetchEmployers();
-          } catch (err: any) {
-            showToast(err.message || 'Failed to update status', 'error');
-          } finally {
-            setConfirmModal(prev => ({ ...prev, isOpen: false, loading: false }));
-          }
-        },
-      });
-    } else {
-      setConfirmModal({
-        isOpen: true,
-        title: 'Activate Employer Account?',
-        icon: <ShieldCheck size={28} />,
-        variant: 'success',
-        confirmText: 'Yes, Activate Account',
-        cancelText: 'Cancel',
-        message: (
-          <div>
-            Are you sure you want to activate <strong>"{nameStr}"</strong>?
-            <br />
-            The employer account will be unlocked with full access to post jobs and search candidates.
-          </div>
-        ),
-        onConfirm: async () => {
-          setConfirmModal(prev => ({ ...prev, loading: true }));
-          try {
-            await AdminApiService.updateUserStatus(userId, 'ACTIVE');
-            showToast('Employer status successfully updated to ACTIVE', 'success');
-            if (selectedEmployer && selectedEmployer.profile.id === userId) {
-              setSelectedEmployer({
-                ...selectedEmployer,
-                profile: {
-                  ...selectedEmployer.profile,
-                  status: 'ACTIVE'
-                }
-              });
-            }
-            fetchEmployers();
-          } catch (err: any) {
-            showToast(err.message || 'Failed to update status', 'error');
-          } finally {
-            setConfirmModal(prev => ({ ...prev, isOpen: false, loading: false }));
-          }
-        },
-      });
-    }
+    reload();
   };
 
   return (
@@ -192,8 +46,8 @@ export const EmployerManagementPage: React.FC = () => {
             <input
               type="text"
               placeholder="Search company, contact name, email..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
               className="navbar-search-input"
               style={{ width: '100%', paddingLeft: '12px' }}
             />
@@ -214,17 +68,10 @@ export const EmployerManagementPage: React.FC = () => {
 
       {/* Table grid */}
       <div className="admin-card">
-        {loading ? (
-          <div style={{ padding: '40px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            {Array.from({ length: 5 }).map((_, i) => (
-              <div key={i} style={{ height: '35px', background: '#e2e8f0', borderRadius: '4px', animation: 'pulse 1.5s infinite' }}></div>
-            ))}
-          </div>
-        ) : employers.length === 0 ? (
-          <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-secondary)' }}>
-            No employers registered on the platform.
-          </div>
-        ) : (
+        <ListState
+          loading={loading} error={error} hasData={Boolean(data)} empty={employers.length === 0} onRetry={reload}
+          emptyText={search || status ? 'No employers match these filters.' : 'No employers have registered yet.'}
+        >
           <div className="table-wrapper">
             <table className="admin-table">
               <thead>
@@ -242,7 +89,7 @@ export const EmployerManagementPage: React.FC = () => {
                     <td>
                       <div 
                         style={{ cursor: 'pointer', display: 'inline-flex' }} 
-                        onClick={() => handleOpenDrawer(emp.id)}
+                        onClick={() => openProfile(emp.id)}
                         title="Click to view company profile"
                       >
                         <CompanyDefaultLogo
@@ -256,7 +103,7 @@ export const EmployerManagementPage: React.FC = () => {
                     <td>
                       <strong 
                         style={{ cursor: 'pointer', color: 'var(--primary)', fontSize: '14.5px' }} 
-                        onClick={() => handleOpenDrawer(emp.id)}
+                        onClick={() => openProfile(emp.id)}
                         title="Click to view company profile"
                       >
                         {emp.company_name || emp.name || '—'}
@@ -268,23 +115,23 @@ export const EmployerManagementPage: React.FC = () => {
                         <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>{emp.email}</div>
                       </div>
                     </td>
-                    <td>{new Date(emp.created_at).toLocaleDateString()}</td>
+                    <td>{showDate(emp.created_at)}</td>
                     <td style={{ textAlign: 'right' }}>
                       <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
                         <button 
                           className="btn btn-outline" 
                           style={{ padding: '4px 10px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px' }} 
-                          onClick={() => handleOpenDrawer(emp.id)}
+                          onClick={() => openProfile(emp.id)}
                           title="View Complete Company Profile"
                         >
                           <Eye size={12} /> View Profile
                         </button>
                         {emp.status === 'BLOCKED' ? (
-                          <button className="btn btn-outline" style={{ padding: '4px 8px', fontSize: '11px' }} onClick={() => handleStatusChange(emp.id, 'ACTIVE', emp.name)}>
+                          <button className="btn btn-outline" style={{ padding: '4px 8px', fontSize: '11px' }} onClick={() => changeStatus(emp.id, 'ACTIVE', emp.name)}>
                             Activate
                           </button>
                         ) : (
-                          <button className="btn btn-outline" style={{ padding: '4px 8px', fontSize: '11px', color: 'var(--danger)' }} onClick={() => handleStatusChange(emp.id, 'BLOCKED', emp.name)}>
+                          <button className="btn btn-outline" style={{ padding: '4px 8px', fontSize: '11px', color: 'var(--danger)' }} onClick={() => changeStatus(emp.id, 'BLOCKED', emp.name)}>
                             Block
                           </button>
                         )}
@@ -295,38 +142,26 @@ export const EmployerManagementPage: React.FC = () => {
               </tbody>
             </table>
 
-            {/* Pagination Controls */}
-            <div className="table-pagination">
-              <span>Showing {employers.length} of {total} employers</span>
-              <div className="pagination-btn-group">
-                <button className="pagination-btn" onClick={() => setPage(p => Math.max(p - 1, 1))} disabled={page === 1}>
-                  Previous
-                </button>
-                <span style={{ display: 'flex', alignItems: 'center', padding: '0 8px' }}>Page {page} of {Math.ceil(total / limit) || 1}</span>
-                <button className="pagination-btn" onClick={() => setPage(p => p + 1)} disabled={page >= Math.ceil(total / limit)}>
-                  Next
-                </button>
-              </div>
-            </div>
+            <TablePager shown={employers.length} total={data?.total || 0} what="employers" page={page} limit={LIMIT} onPage={setPage} />
           </div>
-        )}
+        </ListState>
       </div>
 
       {/* Employer Profile Drawer */}
-      {drawerOpen && (
-        <div className="drawer-backdrop" onClick={() => setDrawerOpen(false)}>
+      {profileOpen && (
+        <div className="drawer-backdrop" onClick={() => closeProfile()}>
           <div className="admin-drawer" style={{ width: '650px', maxWidth: '95vw', background: '#ffffff', borderRadius: '16px', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)' }} onClick={(e) => e.stopPropagation()}>
             <div className="drawer-header" style={{ padding: '20px 24px', borderBottom: '1px solid #f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div>
                 <h2 className="drawer-title" style={{ fontSize: '18px', fontWeight: '800', color: '#0f172a', margin: 0 }}>Employer Profile Dossier</h2>
                 <p style={{ margin: '2px 0 0 0', fontSize: '12.5px', color: '#64748b' }}>Complete company details, posted jobs, and recruiter information</p>
               </div>
-              <button className="drawer-close-btn" style={{ background: '#f1f5f9', border: 'none', borderRadius: '50%', width: '32px', height: '32px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#64748b' }} onClick={() => setDrawerOpen(false)}>
+              <button className="drawer-close-btn" style={{ background: '#f1f5f9', border: 'none', borderRadius: '50%', width: '32px', height: '32px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#64748b' }} onClick={() => closeProfile()}>
                 <X size={18} />
               </button>
             </div>
 
-            {drawerLoading ? (
+            {profileLoading ? (
               <div style={{ padding: '80px 40px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '16px' }}>
                 <div className="spinner" style={{
                   width: '40px',
@@ -339,7 +174,7 @@ export const EmployerManagementPage: React.FC = () => {
                 <div style={{ color: '#64748b', fontSize: '14px', fontWeight: '500' }}>Loading employer dossier...</div>
               </div>
             ) : selectedEmployer ? (
-              <div className="drawer-body" style={{ padding: '24px', maxHeight: '72vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '18px' }}>
+              <div className="drawer-body" style={{ padding: '24px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '18px' }}>
                 {/* 1. Header Card with Company Logo & Name */}
                 <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px', display: 'flex', gap: '16px', alignItems: 'flex-start' }}>
                   <CompanyDefaultLogo 
@@ -355,7 +190,7 @@ export const EmployerManagementPage: React.FC = () => {
                     <div style={{ fontSize: '13px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                         <Building2 size={13} style={{ color: '#2563eb' }} />
-                        {selectedEmployer.profile.company_type || 'Industrial Employer'}
+                        {selectedEmployer.profile.company_type || 'Company type not given'}
                       </span>
                       <span>•</span>
                       <span>ID: {selectedEmployer.profile.id.slice(0, 8)}</span>
@@ -389,7 +224,7 @@ export const EmployerManagementPage: React.FC = () => {
                     </div>
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '12px' }}>Registered Since</span>
-                      <span style={{ color: '#0f172a' }}>{new Date(selectedEmployer.profile.created_at).toLocaleDateString()}</span>
+                      <span style={{ color: '#0f172a' }}>{showDate(selectedEmployer.profile.created_at)}</span>
                     </div>
                   </div>
                 </div>
@@ -403,11 +238,11 @@ export const EmployerManagementPage: React.FC = () => {
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', fontSize: '13.5px', marginBottom: '12px' }}>
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '12px' }}>Industry / Sector</span>
-                      <strong style={{ color: '#0f172a' }}>{selectedEmployer.profile.industry || 'Industrial Manufacturing'}</strong>
+                      <strong style={{ color: '#0f172a' }}>{selectedEmployer.profile.industry || '—'}</strong>
                     </div>
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '12px' }}>Company Type</span>
-                      <strong style={{ color: '#0f172a' }}>{selectedEmployer.profile.company_type || 'Private Limited'}</strong>
+                      <strong style={{ color: '#0f172a' }}>{selectedEmployer.profile.company_type || '—'}</strong>
                     </div>
                     {selectedEmployer.profile.company_size && (
                       <div>
@@ -427,10 +262,10 @@ export const EmployerManagementPage: React.FC = () => {
                         <span style={{ color: '#0f172a' }}>{selectedEmployer.profile.founded_year}</span>
                       </div>
                     )}
-                    {selectedEmployer.profile.website && (
+                    {website && (
                       <div>
                         <span style={{ color: '#64748b', display: 'block', fontSize: '12px' }}>Website</span>
-                        <a href={selectedEmployer.profile.website.startsWith('http') ? selectedEmployer.profile.website : `https://${selectedEmployer.profile.website}`} target="_blank" rel="noopener noreferrer" style={{ color: '#2563eb', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                        <a href={website} target="_blank" rel="noopener noreferrer" style={{ color: '#2563eb', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                           <Globe size={13} /> {selectedEmployer.profile.website.replace(/^https?:\/\//, '')}
                         </a>
                       </div>
@@ -468,8 +303,8 @@ export const EmployerManagementPage: React.FC = () => {
                             <strong style={{ fontSize: '13.5px', color: '#0f172a' }}>{j.title}</strong>
                             <div style={{ fontSize: '12px', color: '#64748b' }}>{j.location} • {formatSalaryRange(j.salary_min, j.salary_max)}</div>
                           </div>
-                          <span className={`status-badge ${j.status === 'APPROVED' ? 'status-active' : j.status === 'REJECTED' ? 'status-blocked' : 'status-pending'}`}>
-                            {j.status}
+                          <span className={`status-badge ${JOB_STATUS_CLASSES[getJobStatus(j)]}`}>
+                            {JOB_STATUS_LABELS[getJobStatus(j)]}
                           </span>
                         </div>
                       ))}
@@ -488,16 +323,16 @@ export const EmployerManagementPage: React.FC = () => {
               <div style={{ padding: '16px 24px', background: '#f8fafc', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
                   {selectedEmployer.profile.status === 'BLOCKED' ? (
-                    <button className="btn btn-primary" style={{ background: '#16a34a', color: '#ffffff', border: 'none', padding: '8px 16px' }} onClick={() => handleStatusChange(selectedEmployer.profile.id, 'ACTIVE', selectedEmployer.profile.name)}>
+                    <button className="btn btn-primary" style={{ background: '#16a34a', color: '#ffffff', border: 'none', padding: '8px 16px' }} onClick={() => changeStatus(selectedEmployer.profile.id, 'ACTIVE', selectedEmployer.profile.name)}>
                       Activate Employer
                     </button>
                   ) : (
-                    <button className="btn btn-outline" style={{ color: '#dc2626', borderColor: '#fca5a5', padding: '8px 16px' }} onClick={() => handleStatusChange(selectedEmployer.profile.id, 'BLOCKED', selectedEmployer.profile.name)}>
+                    <button className="btn btn-outline" style={{ color: '#dc2626', borderColor: '#fca5a5', padding: '8px 16px' }} onClick={() => changeStatus(selectedEmployer.profile.id, 'BLOCKED', selectedEmployer.profile.name)}>
                       Block Employer
                     </button>
                   )}
                 </div>
-                <button className="btn btn-outline" onClick={() => setDrawerOpen(false)}>
+                <button className="btn btn-outline" onClick={() => closeProfile()}>
                   Close Dossier
                 </button>
               </div>
@@ -505,20 +340,7 @@ export const EmployerManagementPage: React.FC = () => {
           </div>
         </div>
       )}
-      {/* In-Screen Professional Confirmation Modal */}
-      <AdminConfirmationModal
-        isOpen={confirmModal.isOpen}
-        title={confirmModal.title}
-        message={confirmModal.message}
-        confirmText={confirmModal.confirmText}
-        cancelText={confirmModal.cancelText}
-        variant={confirmModal.variant}
-        icon={confirmModal.icon}
-        loading={confirmModal.loading}
-        showCancel={confirmModal.showCancel}
-        onConfirm={confirmModal.onConfirm}
-        onCancel={() => setConfirmModal(prev => ({ ...prev, isOpen: false }))}
-      />
+      {dialog}
     </div>
   );
 };

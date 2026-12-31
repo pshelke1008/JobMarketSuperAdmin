@@ -1,46 +1,50 @@
-import React, { useState, useEffect } from 'react';
-import { AdminApiService } from '../services/adminApi';
+import React, { useEffect, useState } from 'react';
+import { AdminApiService, type Broadcast, type BroadcastChannel } from '../services/adminApi';
+import { BroadcastResultDetails, BroadcastStatusLabel, describeBroadcast } from '../components/BroadcastResult';
 import { useToast } from '../../../hooks/useToast';
+import { showDateTime } from '../../../utils/adminDates';
+import { LoadError, TablePager } from '../components/ListParts';
+import { useLiveData } from '../hooks/useLiveData';
 import { AdminConfirmationModal } from '../components/AdminConfirmationModal';
 import { Megaphone } from 'lucide-react';
+
+const HISTORY_LIMIT = 20;
 
 export const BroadcastPage: React.FC = () => {
   const { showToast } = useToast();
 
-  const [targetAudience, setTargetAudience] = useState<'ALL' | 'WORKERS' | 'EMPLOYERS' | 'CATEGORY_WORKERS'>('ALL');
+  const [targetAudience, setTargetAudience] = useState<'ALL' | 'WORKERS' | 'EMPLOYERS' | 'CATEGORY_WORKERS' | 'ME'>('ALL');
   const [category, setCategory] = useState('');
-  const [categoriesList, setCategoriesList] = useState<any[]>([]);
-  const [channels, setChannels] = useState<('IN_APP' | 'EMAIL' | 'PUSH')[]>(['IN_APP', 'EMAIL']);
+  const [channels, setChannels] = useState<BroadcastChannel[]>(['IN_APP', 'EMAIL', 'PUSH']);
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [actionLink, setActionLink] = useState('');
   const [sending, setSending] = useState(false);
-  const [lastResult, setLastResult] = useState<any>(null);
+  const [lastResult, setLastResult] = useState<Broadcast | null>(null);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
-  const [historyLogs, setHistoryLogs] = useState<any[]>([]);
-  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyPage, setHistoryPage] = useState(1);
+  const history = useLiveData(
+    () => AdminApiService.getBroadcastHistory({ page: historyPage, limit: HISTORY_LIMIT }), String(historyPage)
+  );
+  const historyLogs = history.data?.data || [];
+  const categories = useLiveData(() => AdminApiService.getWorkerCategories(), 'categories', {
+    everyMs: 60_000, enabled: targetAudience === 'CATEGORY_WORKERS',
+  });
 
-  const fetchHistory = async () => {
-    try {
-      setLoadingHistory(true);
-      const logs = await AdminApiService.getBroadcastHistory({ page: 1, limit: 50 });
-      setHistoryLogs(Array.isArray(logs) ? logs : []);
-    } catch (err: any) {
-      console.error('Failed to fetch broadcast history', err);
-      setHistoryLogs([]);
-    } finally {
-      setLoadingHistory(false);
-    }
-  };
-
+  // Email and push go out in the background, so keep asking until everyone has a result
+  const sendingId = lastResult && !lastResult.finished ? lastResult.id : null;
   useEffect(() => {
-    AdminApiService.getCategories()
-      .then(res => setCategoriesList(Array.isArray(res) ? res : []))
-      .catch(() => setCategoriesList([]));
-    fetchHistory();
-  }, []);
+    if (!sendingId) return;
+    const timer = setInterval(async () => {
+      const latest = await AdminApiService.getBroadcast(sendingId).catch(() => null);
+      if (!latest) return;
+      setLastResult((shown) => (shown?.id === sendingId ? latest : shown));
+      if (latest.finished) history.reload();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [sendingId]);
 
-  const handleChannelToggle = (channel: 'IN_APP' | 'EMAIL' | 'PUSH') => {
+  const handleChannelToggle = (channel: BroadcastChannel) => {
     if (channels.includes(channel)) {
       if (channels.length === 1) {
         showToast('At least one channel must remain selected', 'warning');
@@ -75,13 +79,16 @@ export const BroadcastPage: React.FC = () => {
         actionLink: actionLink.trim() || undefined,
       });
 
-      const count = res.totalRecipients ?? res.data?.totalRecipients ?? 0;
-      showToast(res.message || `Broadcast dispatched to ${count} users!`, 'success');
+      const { label, tone } = describeBroadcast(res);
+      showToast(
+        res.totalRecipients ? `Broadcast to ${res.totalRecipients} users: ${label}` : 'Nobody matched this audience, so nothing was sent.',
+        tone === 'good' ? 'success' : tone === 'bad' ? 'error' : 'info'
+      );
       setLastResult(res);
       setSubject('');
       setMessage('');
       setActionLink('');
-      fetchHistory();
+      history.reload();
     } catch (err: any) {
       console.error('Broadcast error:', err);
       showToast(err?.message || 'Failed to dispatch broadcast. Please try again.', 'error');
@@ -99,12 +106,12 @@ export const BroadcastPage: React.FC = () => {
     {
       key: 'EMAIL' as const,
       label: 'Email',
-      sub: 'Brevo SMTP Transactional',
+      sub: 'Brevo, or Gmail as backup',
     },
     {
       key: 'PUSH' as const,
       label: 'Push',
-      sub: 'FCM Mobile Devices',
+      sub: 'Android app only for now',
     },
   ];
 
@@ -112,6 +119,7 @@ export const BroadcastPage: React.FC = () => {
     ALL: 'All Platform Users',
     WORKERS: 'Workers / Candidates',
     EMPLOYERS: 'Employers / Recruiters',
+    ME: 'only your own account',
     CATEGORY_WORKERS: `Workers in "${category || 'Selected Category'}"`,
   }[targetAudience];
 
@@ -132,19 +140,17 @@ export const BroadcastPage: React.FC = () => {
         </span>
       </div>
 
-      {/* Success Banner */}
+      {/* Result of the last broadcast, updated while it is being sent */}
       {lastResult && (
-        <div style={{ marginBottom: '18px', padding: '14px 20px', background: '#f0fdf4', border: '1px solid #86efac', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#16a34a" strokeWidth="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-          <div>
-            <strong style={{ fontSize: '13px', color: '#15803d' }}>Broadcast Dispatched Successfully</strong>
-            <div style={{ fontSize: '12px', color: '#166534', marginTop: '2px' }}>
-              Sent to <strong>{lastResult.totalRecipients ?? 0}</strong> users ·
-              In-App: <strong>{lastResult.inAppDelivered ?? 0}</strong> ·
-              Push Queued: <strong>{lastResult.pushSent ?? 0}</strong>
+        <div style={{ marginBottom: '18px', padding: '14px 20px', background: '#fff', border: '1px solid #cbd5e1', borderRadius: '8px', display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
+          <div role="status" style={{ flex: 1 }}>
+            <div style={{ display: 'flex', gap: '10px', alignItems: 'baseline', marginBottom: '6px' }}>
+              <strong style={{ fontSize: '13px', color: '#0f172a' }}>{lastResult.subject}</strong>
+              <BroadcastStatusLabel broadcast={lastResult} />
             </div>
+            <BroadcastResultDetails broadcast={lastResult} />
           </div>
-          <button onClick={() => setLastResult(null)} style={{ marginLeft: 'auto', background: 'none', border: 'none', color: '#16a34a', cursor: 'pointer', fontSize: '20px', lineHeight: '1' }}>×</button>
+          <button onClick={() => setLastResult(null)} aria-label="Close" style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer', fontSize: '20px', lineHeight: '1' }}>×</button>
         </div>
       )}
 
@@ -169,6 +175,7 @@ export const BroadcastPage: React.FC = () => {
                 <option value="WORKERS">Workers / Candidates Only</option>
                 <option value="EMPLOYERS">Employers / Hiring Managers Only</option>
                 <option value="CATEGORY_WORKERS">Targeted Industry Category (Workers)</option>
+                <option value="ME">Only me (test)</option>
               </select>
             </div>
 
@@ -181,16 +188,10 @@ export const BroadcastPage: React.FC = () => {
                   onChange={(e) => setCategory(e.target.value)}
                   style={{ width: '100%', padding: '10px 14px', borderRadius: '8px', border: '1.5px solid #cbd5e1', fontSize: '14px', background: '#f8fafc', color: '#0f172a', outline: 'none' }}
                 >
-                  <option value="">Select Category...</option>
-                  {categoriesList.map((cat) => (
-                    <option key={cat.id || cat.name} value={cat.name}>{cat.name}</option>
-                  ))}
-                  <option value="Welder">Welder</option>
-                  <option value="CNC Operator">CNC Operator</option>
-                  <option value="Fitter">Fitter</option>
-                  <option value="Electrician">Electrician</option>
-                  <option value="Turner">Turner</option>
-                </select>
+                  <option value="">{categories.loading ? 'Loading...' : categories.data?.length === 0 ? 'No categories or trades saved yet' : 'Select Category...'}</option>
+                    {(categories.data || []).map((name) => <option key={name} value={name}>{name}</option>)}
+                  </select>
+                  {categories.error && <LoadError message={categories.error} onRetry={categories.reload} />}
               </div>
             )}
 
@@ -227,6 +228,7 @@ export const BroadcastPage: React.FC = () => {
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
                 required
+                maxLength={255}
                 style={{ width: '100%', padding: '10px 14px', borderRadius: '8px', border: '1.5px solid #cbd5e1', fontSize: '14px', background: '#fff', color: '#0f172a', outline: 'none', boxSizing: 'border-box' }}
               />
             </div>
@@ -306,53 +308,48 @@ export const BroadcastPage: React.FC = () => {
           <div style={{ background: '#fff', padding: '18px', borderRadius: '8px', border: '1px solid #e2e8f0', boxShadow: '0 2px 8px rgba(0,0,0,0.04)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', paddingBottom: '10px', borderBottom: '1px solid #f1f5f9' }}>
               <span style={{ fontSize: '11px', fontWeight: '800', color: '#475569', textTransform: 'uppercase', letterSpacing: '0.8px' }}>Broadcast History</span>
-              <button onClick={fetchHistory} style={{ fontSize: '11px', color: '#2563eb', border: '1px solid #bfdbfe', background: '#eff6ff', borderRadius: '6px', padding: '4px 10px', fontWeight: '700', cursor: 'pointer' }}>
+              <button onClick={history.reload} style={{ fontSize: '11px', color: '#2563eb', border: '1px solid #bfdbfe', background: '#eff6ff', borderRadius: '6px', padding: '4px 10px', fontWeight: '700', cursor: 'pointer' }}>
                 Refresh
               </button>
             </div>
 
-            {loadingHistory ? (
+            {history.data && history.error && <LoadError stale message={history.error} onRetry={history.reload} />}
+            {history.loading ? (
               <div style={{ padding: '20px', textAlign: 'center', color: '#94a3b8', fontSize: '12px' }}>Loading history...</div>
+            ) : !history.data ? (
+              <LoadError message={history.error || ''} onRetry={history.reload} />
             ) : historyLogs.length === 0 ? (
               <div style={{ padding: '20px', textAlign: 'center', color: '#94a3b8', background: '#f8fafc', borderRadius: '8px', border: '1px dashed #cbd5e1', fontSize: '12px' }}>
                 No broadcasts sent yet.
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '420px', overflowY: 'auto' }}>
-                {historyLogs.map((log: any, idx: number) => {
-                  const meta = typeof log.details === 'string' ? JSON.parse(log.details || '{}') : (log.details || {});
-                  const title = log.subject || meta.subject || log.title || 'System Broadcast';
-                  const msg = log.message || meta.message || '';
-                  const recipients = log.totalRecipients ?? meta.totalRecipients ?? log.total_recipients ?? 0;
-                  const audience = log.targetAudience || meta.targetAudience || 'ALL';
-                  const chs: string[] = log.channels || meta.channels || ['IN_APP'];
-                  const createdAt = log.created_at
-                    ? new Date(log.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-                    : 'Recent';
-
-                  return (
-                    <div key={log.id || idx} style={{ padding: '11px 13px', borderRadius: '8px', background: '#f8fafc', border: '1px solid #e2e8f0' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', marginBottom: '4px' }}>
-                        <strong style={{ fontSize: '13px', color: '#0f172a', flex: 1 }}>{title}</strong>
-                        <span style={{ fontSize: '10px', background: '#eff6ff', color: '#2563eb', padding: '2px 6px', borderRadius: '4px', fontWeight: '700', border: '1px solid #bfdbfe', whiteSpace: 'nowrap' }}>{audience}</span>
-                      </div>
-                      {msg && (
-                        <p style={{ fontSize: '11px', color: '#64748b', margin: '0 0 6px', overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
-                          {msg}
-                        </p>
-                      )}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
-                        {chs.map((ch: string) => (
-                          <span key={ch} style={{ fontSize: '9px', fontWeight: '700', padding: '2px 5px', borderRadius: '3px', background: '#f0fdf4', color: '#16a34a', border: '1px solid #86efac' }}>{ch}</span>
-                        ))}
-                        <span style={{ marginLeft: 'auto', fontSize: '11px', color: '#94a3b8' }}>
-                          <strong style={{ color: '#475569' }}>{recipients}</strong> users · {createdAt}
-                        </span>
-                      </div>
+                {historyLogs.map((log) => (
+                  <div key={log.id} style={{ padding: '11px 13px', borderRadius: '8px', background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', marginBottom: '4px' }}>
+                      <strong style={{ fontSize: '13px', color: '#0f172a', flex: 1 }}>{log.subject}</strong>
+                      <span style={{ fontSize: '10px', background: '#eff6ff', color: '#2563eb', padding: '2px 6px', borderRadius: '4px', fontWeight: '700', border: '1px solid #bfdbfe', whiteSpace: 'nowrap' }}>{log.targetAudience}</span>
                     </div>
-                  );
-                })}
+                    {log.message && (
+                      <p style={{ fontSize: '11px', color: '#64748b', margin: '0 0 6px', overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
+                        {log.message}
+                      </p>
+                    )}
+                    <BroadcastResultDetails broadcast={log} />
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '6px' }}>
+                      <BroadcastStatusLabel broadcast={log} />
+                      <span style={{ fontSize: '11px', color: '#94a3b8' }}>
+                        <strong style={{ color: '#475569' }}>{log.totalRecipients ?? '—'}</strong> users · {showDateTime(log.created_at)}
+                      </span>
+                    </div>
+                  </div>
+                ))}
               </div>
+            )}
+            {history.data && history.data.total > HISTORY_LIMIT && (
+              <TablePager
+                shown={historyLogs.length} total={history.data.total} what="broadcasts" page={historyPage} limit={HISTORY_LIMIT} onPage={setHistoryPage}
+              />
             )}
           </div>
         </div>

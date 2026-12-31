@@ -1,22 +1,19 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useState, useRef } from 'react';
 import { AdminApiService } from '../services/adminApi';
 import { useToast } from '../../../hooks/useToast';
 import { Upload, Trash2, Image as ImageIcon, CheckCircle, RefreshCw, AlertTriangle, X, RotateCcw, ShieldCheck, Zap } from 'lucide-react';
 import { compressImageIfNecessary } from '../../../utils/uploadToCloudinary';
 import { ActiveSessionsCard } from '../components/ActiveSessionsCard';
 import { AdminConfirmationModal } from '../components/AdminConfirmationModal';
+import { LoadError } from '../components/ListParts';
+import { useLiveData } from '../hooks/useLiveData';
 
 export const SettingsPage: React.FC = () => {
-  const [settings, setSettings] = useState<Record<string, string>>({
-    platform_name: 'GreatKaam',
-    logo: 'GK',
-    logo_url: '',
-    support_email: 'support@greatkaam.com',
-    contact_number: '+91 240 2554000',
-    maintenance_mode: 'false',
-    job_approval_toggle: 'true'
-  });
-  const [loading, setLoading] = useState(true);
+  const { data: saved, error, loading, reload } = useLiveData<Record<string, string>>(() => AdminApiService.getSettings(), 'settings');
+  // What was typed here and is not saved yet. Everything else shows what the database holds.
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  const settings: Record<string, string> = { ...saved, ...edits };
+  const changes = Object.fromEntries(Object.entries(edits).filter(([key, value]) => (saved?.[key] ?? '') !== value));
   const [saving, setSaving] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [showEnableMaintenanceModal, setShowEnableMaintenanceModal] = useState(false);
@@ -29,31 +26,13 @@ export const SettingsPage: React.FC = () => {
 
   const { showToast } = useToast();
 
-  const fetchSettings = async () => {
-    try {
-      setLoading(true);
-      const res = await AdminApiService.getSettings();
-      setSettings(prev => ({
-        ...prev,
-        ...(res || {}),
-        logo_url: res?.logo_url || ''
-      }));
-    } catch (err: any) {
-      showToast('Failed to load system settings', 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const handleChange = (key: string, value: string) => setEdits((current) => ({ ...current, [key]: value }));
 
-  useEffect(() => {
-    fetchSettings();
-  }, []);
-
-  const handleChange = (key: string, value: string) => {
-    setSettings(prev => ({
-      ...prev,
-      [key]: value
-    }));
+  /** Sends only these settings, so edits that are not saved yet stay unsaved. */
+  const saveNow = async (values: Record<string, string>) => {
+    await AdminApiService.updateSettings(values);
+    window.dispatchEvent(new CustomEvent('settings-updated', { detail: values }));
+    await reload();
   };
 
   const handleMaintenanceToggleClick = () => {
@@ -72,11 +51,8 @@ export const SettingsPage: React.FC = () => {
     }
     setShowEnableMaintenanceModal(false);
     setTypedConfirmation('');
-    const updated = { ...settings, maintenance_mode: 'true' };
-    setSettings(updated);
     try {
-      await AdminApiService.updateSettings(updated);
-      window.dispatchEvent(new CustomEvent('settings-updated', { detail: updated }));
+      await saveNow({ maintenance_mode: 'true' });
       showToast('Maintenance mode ACTIVATED platform-wide.', 'warning');
     } catch (err: any) {
       showToast(err.message || 'Failed to activate maintenance mode', 'error');
@@ -85,11 +61,8 @@ export const SettingsPage: React.FC = () => {
 
   const confirmDeactivateMaintenance = async () => {
     setShowDisableMaintenanceModal(false);
-    const updated = { ...settings, maintenance_mode: 'false' };
-    setSettings(updated);
     try {
-      await AdminApiService.updateSettings(updated);
-      window.dispatchEvent(new CustomEvent('settings-updated', { detail: updated }));
+      await saveNow({ maintenance_mode: 'false' });
       showToast('Maintenance mode deactivated. Platform is now LIVE!', 'success');
     } catch (err: any) {
       showToast(err.message || 'Failed to update maintenance mode', 'error');
@@ -97,7 +70,7 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleApprovalToggleClick = (targetVal: boolean) => {
-    const isCurrentActive = settings.job_approval_toggle !== 'false' && settings.job_approval_required !== 'false';
+    const isCurrentActive = settings.job_approval_toggle !== 'false';
     if (targetVal === isCurrentActive) return;
     setPendingApprovalToggle(targetVal);
     setShowApprovalToggleModal(true);
@@ -106,14 +79,8 @@ export const SettingsPage: React.FC = () => {
   const confirmApprovalToggle = async () => {
     setToggleLoading(true);
     try {
-      const updated = {
-        ...settings,
-        job_approval_toggle: pendingApprovalToggle ? 'true' : 'false'
-      };
-      setSettings(updated);
-      await AdminApiService.updateSettings(updated);
+      await saveNow({ job_approval_toggle: pendingApprovalToggle ? 'true' : 'false' });
       setShowApprovalToggleModal(false);
-      window.dispatchEvent(new CustomEvent('settings-updated', { detail: updated }));
 
       if (pendingApprovalToggle) {
         showToast('Job Posting Approval Queue is now ENABLED. All new postings will require admin review.', 'success');
@@ -165,15 +132,11 @@ export const SettingsPage: React.FC = () => {
   const handleRemoveLogo = () => {
     handleChange('logo_url', '');
     if (fileInputRef.current) fileInputRef.current.value = '';
-    showToast('Custom logo removed. Default branding will be used.', 'info');
+    showToast('Custom logo removed. Click "Save Configuration" to apply platform-wide.', 'info');
   };
 
   const handleSetDefaultLogo = () => {
-    setSettings(prev => ({
-      ...prev,
-      logo_url: '',
-      logo: 'GK'
-    }));
+    handleChange('logo_url', '');
     if (fileInputRef.current) fileInputRef.current.value = '';
     showToast('Default GreatKaam logo selected. Click "Save Configuration" to apply platform-wide.', 'info');
   };
@@ -182,10 +145,9 @@ export const SettingsPage: React.FC = () => {
     e.preventDefault();
     setSaving(true);
     try {
-      await AdminApiService.updateSettings(settings);
+      await saveNow(changes);
+      setEdits({});
       showToast('Platform & Branding settings updated successfully', 'success');
-      window.dispatchEvent(new CustomEvent('settings-updated', { detail: settings }));
-      fetchSettings();
     } catch (err: any) {
       showToast(err.message || 'Failed to update system settings', 'error');
     } finally {
@@ -201,6 +163,8 @@ export const SettingsPage: React.FC = () => {
       </div>
     );
   }
+
+  if (!saved) return <div className="admin-card"><LoadError message={error || ''} onRetry={reload} /></div>;
 
   return (
     <div style={{ maxWidth: '840px', margin: '0 auto', paddingBottom: '60px' }}>
@@ -256,12 +220,12 @@ export const SettingsPage: React.FC = () => {
                     <img
                       src="/logo.svg"
                       alt="GreatKaam Default Logo"
-                      style={{ width: '32px', height: '32px', objectFit: 'contain' }}
+                      style={{ width: '44px', height: '36px', objectFit: 'contain' }}
                       onError={(e) => {
                         (e.currentTarget as HTMLElement).style.display = 'none';
                       }}
                     />
-                    <span style={{ fontSize: '9px', color: '#64748b', fontWeight: '700', marginTop: '2px' }}>Default GK</span>
+                    <span style={{ fontSize: '9px', color: '#64748b', fontWeight: '700', marginTop: '2px' }}>Default</span>
                   </div>
                 )}
               </div>
@@ -391,7 +355,6 @@ export const SettingsPage: React.FC = () => {
                 value={settings.logo || ''} 
                 onChange={e => handleChange('logo', e.target.value)} 
                 placeholder="e.g. GK"
-                required 
               />
             </div>
 
@@ -403,7 +366,6 @@ export const SettingsPage: React.FC = () => {
                 style={{ width: '100%', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '9px 12px', fontSize: '13px', color: '#0f172a', fontWeight: '500' }} 
                 value={settings.support_email || ''} 
                 onChange={e => handleChange('support_email', e.target.value)} 
-                required 
               />
             </div>
 
@@ -415,7 +377,6 @@ export const SettingsPage: React.FC = () => {
                 style={{ width: '100%', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '9px 12px', fontSize: '13px', color: '#0f172a', fontWeight: '500' }} 
                 value={settings.contact_number || ''} 
                 onChange={e => handleChange('contact_number', e.target.value)} 
-                required 
               />
             </div>
           </div>
@@ -522,7 +483,7 @@ export const SettingsPage: React.FC = () => {
               type="submit" 
               className="btn btn-primary" 
               style={{ padding: '10px 24px', borderRadius: '6px', fontWeight: '700', fontSize: '13px', background: '#344BFD', border: 'none', display: 'flex', alignItems: 'center', gap: '6px' }} 
-              disabled={saving}
+              disabled={saving || Object.keys(changes).length === 0}
             >
               {saving && <RefreshCw size={13} className="animate-spin" />}
               {saving ? 'Saving Changes...' : 'Save Configuration'}

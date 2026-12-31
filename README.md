@@ -1,4 +1,4 @@
-# SuperAdmin — GreatKaam Admin Control Panel
+# GreatKaam Admin Control Panel
 
 Standalone admin panel for the GreatKaam platform. Fully isolated — can be pushed to its own Git repository and deployed independently.
 
@@ -6,8 +6,7 @@ Standalone admin panel for the GreatKaam platform. Fully isolated — can be pus
 
 ```
 SuperAdmin/
-├── frontend/     # Vite + React 19 + TypeScript admin SPA
-└── backend/      # Old admin API server, no longer used
+└── frontend/     # Vite + React 19 + TypeScript admin SPA
 ```
 
 ---
@@ -54,8 +53,7 @@ to `terraform-greatkaam/cloudfront.tf` before it works on the live site.
 ## Backend
 
 The admin site uses the main backend (`JobMarketBackend`). Start that one on port
-5000 for local work. The `backend/` folder here is the old separate admin server:
-the site no longer uses it and nothing deploys it.
+5000 for local work.
 
 ## AWS Deployment
 
@@ -80,6 +78,16 @@ Deploys run only when you start the workflow by hand (Actions > this workflow >
 Run workflow).
 
 ---
+
+## Who can do what
+
+Every admin can do everything here: settings, broadcasts, and blocking, deleting or
+resetting other accounts, admins included. Accounts that were super admins are now
+ordinary admins with the same access. Nobody can block or delete their own account here,
+and the last active admin cannot be removed. Changes are recorded in the activity log.
+
+There is no sign-up for admins. Make one with `./setup.sh make-admin EMAIL` in
+`terraform-greatkaam`, or `npm run make-admin` in the backend.
 
 ## Admin Routes
 
@@ -117,4 +125,3 @@ git remote add origin https://github.com/your-org/JobMarketSuperAdmin.git
 git push -u origin main
 ```
 
-> ⚠️ Push `frontend/` and `backend/` together inside the `SuperAdmin/` folder, or push them as separate repos if desired.

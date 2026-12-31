@@ -106,6 +106,13 @@ export const formatSalaryRange = (min?: number | string | null, max?: number | s
   return `Up to ₹${format(maxValue)}`;
 };
 
+/**
+ * Jobs posted on the website hold a yearly salary and jobs from the mobile app a monthly one. From one lakh
+ * up it counts as yearly, the same rule as on the job cards.
+ */
+export const isYearlySalary = (min?: number | string | null, max?: number | string | null): boolean =>
+  Math.max(Number(min) || 0, Number(max) || 0) >= 100000;
+
 export const escapeHtml = (str: string): string => {
   const div = document.createElement('div');
   div.textContent = str;

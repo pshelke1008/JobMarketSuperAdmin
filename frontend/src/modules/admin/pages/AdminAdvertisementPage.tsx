@@ -1,18 +1,27 @@
 import React, { useState, useEffect } from 'react';
-import { Advertisement, AdvertisementType, AdvertisementPriority, AdvertisementAnalytics } from '../../../types/advertisement';
-import { apiFetch } from '../../../utils/api';
+import { Advertisement, AdvertisementType, AdvertisementPriority } from '../../../types/advertisement';
+import { bannerEndTime, bannerStartTime, formatBannerDate, indiaDateInDays, toIndiaDate } from '../../../utils/bannerDates';
 import { useToast } from '../../../hooks/useToast';
 import { AdminConfirmationModal } from '../components/AdminConfirmationModal';
-import { BannerPreviewThumbnail } from '../../../components/common/BannerPreviewThumbnail';
+import { BannerImage, BannerPreviewThumbnail } from '../../../components/common/BannerPreviewThumbnail';
+import { LoadError } from '../components/ListParts';
+import { useLiveData } from '../hooks/useLiveData';
+import { AdminApiService } from '../services/adminApi';
 import '../../../styles/bannerSlider.css';
+
+const EMPTY_TEXT = {
+  pending: 'No banner is waiting for approval', live: 'No banner is live or scheduled', unpublished: 'No banner is unpublished',
+  past: 'No banner has expired or been rejected', all: 'There are no banners yet', analytics: '',
+};
 
 export const AdminAdvertisementPage: React.FC = () => {
   const { showToast } = useToast();
-  const [advertisements, setAdvertisements] = useState<Advertisement[]>([]);
-  const [analytics, setAnalytics] = useState<AdvertisementAnalytics | null>(null);
+  const list = useLiveData(() => AdminApiService.getAdvertisements(), 'banners', { everyMs: 30_000 });
+  const counts = useLiveData(() => AdminApiService.getAdvertisementAnalytics(), 'counts');
+  const advertisements = list.data || [];
+  const analytics = counts.data;
+  const isLoading = list.loading;
   const [activeTab, setActiveTab] = useState<'pending' | 'live' | 'unpublished' | 'past' | 'all' | 'analytics'>('pending');
-  const [statusFilter, setStatusFilter] = useState<string>('ALL');
-  const [isLoading, setIsLoading] = useState(true);
 
   // Modals
   const [previewAd, setPreviewAd] = useState<Advertisement | null>(null);
@@ -21,6 +30,7 @@ export const AdminAdvertisementPage: React.FC = () => {
   const [unpublishingAd, setUnpublishingAd] = useState<Advertisement | null>(null);
   const [unpublishReason, setUnpublishReason] = useState('');
   const [approvingAd, setApprovingAd] = useState<Advertisement | null>(null);
+  const [newEndDate, setNewEndDate] = useState('');
   const [isSubmittingAction, setIsSubmittingAction] = useState(false);
 
   // Admin Direct Banner Creation Modal State
@@ -53,59 +63,57 @@ export const AdminAdvertisementPage: React.FC = () => {
     </svg>
   );
 
-  const loadData = async () => {
-    setIsLoading(true);
+  /** Runs a change, then shows what the database holds now, also when another admin was first. */
+  const change = async (key: string, id: string | null, action: () => Promise<unknown>, done: string | ((result: any) => string), tone: 'success' | 'info') => {
+    setSubmittingActionKey(key);
+    setIsSubmittingAction(true);
     try {
-      const [adsRes, analyticsRes] = await Promise.all([
-        apiFetch(`/api/v1/admin/advertisements${statusFilter !== 'ALL' ? `?status=${statusFilter}` : ''}`),
-        apiFetch('/api/v1/admin/advertisements/analytics'),
-      ]);
-
-      if (adsRes.ok) {
-        const json = await adsRes.json();
-        if (json.success) setAdvertisements(json.data);
-      }
-      if (analyticsRes.ok) {
-        const json = await analyticsRes.json();
-        if (json.success) setAnalytics(json.data);
-      }
-    } catch (err) {
-      console.error('Error loading admin advertisements:', err);
+      const result = await action();
+      showToast(typeof done === 'string' ? done : done(result), tone);
+      if (id && previewAd?.id === id) setPreviewAd(null);
+      return true;
+    } catch (err: any) {
+      showToast(err.message || 'The banner could not be changed', 'error');
+      return false;
     } finally {
-      setIsLoading(false);
+      setSubmittingActionKey(null);
+      setIsSubmittingAction(false);
+      list.reload();
+      counts.reload();
+      window.dispatchEvent(new CustomEvent('banner-count-updated'));
     }
   };
 
+  // Shows banners as expired once their last day ends, on a page that stays open
+  const [, setMinute] = useState(0);
   useEffect(() => {
-    loadData();
-  }, [statusFilter]);
+    const timer = window.setInterval(() => setMinute((minute) => minute + 1), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const openApprove = (ad: Advertisement) => {
+    setNewEndDate(isAdExpired(ad) ? indiaDateInDays(14) : '');
+    setApprovingAd(ad);
+  };
 
   // Handle Approve Confirm
   const handleConfirmApprove = async () => {
     if (!approvingAd || submittingActionKey || isSubmittingAction) return;
     const id = approvingAd.id;
-    setSubmittingActionKey(`approve-${id}`);
-    setIsSubmittingAction(true);
-    try {
-      const res = await apiFetch(`/api/v1/admin/advertisements/${id}/approve`, {
-        method: 'PATCH',
-      });
-      const json = await res.json();
-      if (res.ok && json.success) {
-        showToast('Advertisement approved and published to homepage!', 'success');
-        window.dispatchEvent(new CustomEvent('notifications-updated'));
-        setApprovingAd(null);
-        if (previewAd?.id === id) setPreviewAd(null);
-        loadData();
-      } else {
-        showToast(json.message || 'Failed to approve advertisement', 'error');
-      }
-    } catch (err) {
-      showToast('Error approving advertisement', 'error');
-    } finally {
-      setSubmittingActionKey(null);
-      setIsSubmittingAction(false);
+    const needsNewEndDate = isAdExpired(approvingAd);
+    if (needsNewEndDate && (!newEndDate || newEndDate < toIndiaDate())) {
+      showToast('Please choose an expiry date of today or later', 'warning');
+      return;
     }
+    const approved = await change(
+      `approve-${id}`, id,
+      () => AdminApiService.changeAdvertisement(id, 'approve', needsNewEndDate ? { end_date: bannerEndTime(newEndDate) } : {}),
+      (ad: Advertisement) => (startsLater(ad)
+        ? `Advertisement approved. It goes live on ${formatBannerDate(ad.start_date)}`
+        : 'Advertisement approved and published to homepage!'),
+      'success'
+    );
+    if (approved) setApprovingAd(null);
   };
 
   // Handle Reject Submit
@@ -118,31 +126,13 @@ export const AdminAdvertisementPage: React.FC = () => {
     }
 
     const adId = rejectingAd.id;
-    setSubmittingActionKey(`reject-${adId}`);
-    setIsSubmittingAction(true);
-    try {
-      const res = await apiFetch(`/api/v1/admin/advertisements/${adId}/reject`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: rejectionReason.trim() }),
-      });
-      const json = await res.json();
-      if (res.ok && json.success) {
-        showToast('Advertisement rejected and employer notified', 'info');
-        window.dispatchEvent(new CustomEvent('notifications-updated'));
-        setRejectingAd(null);
-        setRejectionReason('');
-        if (previewAd?.id === adId) setPreviewAd(null);
-        loadData();
-      } else {
-        showToast(json.message || 'Failed to reject advertisement', 'error');
-      }
-    } catch (err) {
-      showToast('Error rejecting advertisement', 'error');
-    } finally {
-      setSubmittingActionKey(null);
-      setIsSubmittingAction(false);
-    }
+    const rejected = await change(
+      `reject-${adId}`, adId, () => AdminApiService.changeAdvertisement(adId, 'reject', { reason: rejectionReason.trim() }),
+      'Advertisement rejected and employer notified', 'info'
+    );
+    if (!rejected) return;
+    setRejectingAd(null);
+    setRejectionReason('');
   };
 
   // Handle Unpublish Submit with Reason
@@ -152,31 +142,13 @@ export const AdminAdvertisementPage: React.FC = () => {
     if (!unpublishingAd) return;
 
     const adId = unpublishingAd.id;
-    setSubmittingActionKey(`unpublish-${adId}`);
-    setIsSubmittingAction(true);
-    try {
-      const res = await apiFetch(`/api/v1/admin/advertisements/${adId}/unpublish`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: unpublishReason.trim() }),
-      });
-      const json = await res.json();
-      if (res.ok && json.success) {
-        showToast('Advertisement banner unpublished and employer notified', 'info');
-        window.dispatchEvent(new CustomEvent('notifications-updated'));
-        setUnpublishingAd(null);
-        setUnpublishReason('');
-        if (previewAd?.id === adId) setPreviewAd(null);
-        loadData();
-      } else {
-        showToast(json.message || 'Failed to unpublish advertisement', 'error');
-      }
-    } catch (err) {
-      showToast('Error unpublishing advertisement', 'error');
-    } finally {
-      setSubmittingActionKey(null);
-      setIsSubmittingAction(false);
-    }
+    const unpublished = await change(
+      `unpublish-${adId}`, adId, () => AdminApiService.changeAdvertisement(adId, 'unpublish', { reason: unpublishReason.trim() }),
+      'Advertisement banner unpublished and employer notified', 'info'
+    );
+    if (!unpublished) return;
+    setUnpublishingAd(null);
+    setUnpublishReason('');
   };
 
   // Handle Delete — opens confirmation modal
@@ -189,27 +161,9 @@ export const AdminAdvertisementPage: React.FC = () => {
     const id = deleteConfirmModal.adId;
     if (!id) return;
     setIsDeletingAd(true);
-    setSubmittingActionKey(`delete-${id}`);
-    try {
-      const res = await apiFetch(`/api/v1/admin/advertisements/${id}`, {
-        method: 'DELETE',
-      });
-      const json = await res.json();
-      if (res.ok && json.success) {
-        showToast('Advertisement banner permanently deleted.', 'info');
-        window.dispatchEvent(new CustomEvent('notifications-updated'));
-        if (previewAd?.id === id) setPreviewAd(null);
-        setDeleteConfirmModal({ isOpen: false, adId: null, adTitle: '' });
-        loadData();
-      } else {
-        showToast(json.message || 'Failed to delete advertisement', 'error');
-      }
-    } catch (err) {
-      showToast('Error deleting advertisement', 'error');
-    } finally {
-      setSubmittingActionKey(null);
-      setIsDeletingAd(false);
-    }
+    await change(`delete-${id}`, id, () => AdminApiService.deleteAdvertisement(id), 'Advertisement banner permanently deleted.', 'info');
+    setIsDeletingAd(false);
+    setDeleteConfirmModal({ isOpen: false, adId: null, adTitle: '' });
   };
 
   // Handle Admin Direct Banner Creation
@@ -223,12 +177,8 @@ export const AdminAdvertisementPage: React.FC = () => {
     setPriority('HIGH');
     setTargetAudience('All Platform Users');
 
-    const now = new Date();
-    const future = new Date();
-    future.setDate(now.getDate() + 30);
-
-    setStartDate(now.toISOString().slice(0, 16));
-    setEndDate(future.toISOString().slice(0, 16));
+    setStartDate(toIndiaDate());
+    setEndDate(indiaDateInDays(30));
 
     setCreateModalOpen(true);
   };
@@ -237,49 +187,28 @@ export const AdminAdvertisementPage: React.FC = () => {
     e.preventDefault();
     if (submittingActionKey === 'create-banner') return;
 
+    if (!bannerImage) { showToast('Please choose a banner image', 'warning'); return; }
     if (!title.trim()) { showToast('Title required', 'warning'); return; }
     if (!startDate || !endDate) { showToast('Valid dates required', 'warning'); return; }
+    if (endDate < startDate) { showToast('The expiry date cannot be before the start date', 'warning'); return; }
+    if (endDate < toIndiaDate()) { showToast('The expiry date has already passed. Please choose today or a later date', 'warning'); return; }
 
-    setSubmittingActionKey('create-banner');
-    try {
-      const defaultImage = 'https://images.unsplash.com/photo-1581091226825-a6a2a5aee158?auto=format&fit=crop&w=800&q=80';
-      const payload: any = {
-        title,
-        description: description || undefined,
-        banner_image: bannerImage && bannerImage.trim().length > 5 ? bannerImage.trim() : defaultImage,
-        advertisement_type: advertisementType,
-        redirect_url: redirectUrl || undefined,
-        button_text: buttonText || 'Learn More',
-        priority,
-        start_date: new Date(startDate).toISOString(),
-        end_date: new Date(endDate).toISOString(),
-        target_audience: targetAudience || undefined,
-        status: 'APPROVED', // Admin created ads are auto-approved
-      };
-
-      const res = await apiFetch('/api/v1/admin/advertisements', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-
-      const json = await res.json();
-      if (res.ok && json.success) {
-        showToast('Admin announcement banner published live!', 'success');
-        window.dispatchEvent(new CustomEvent('notifications-updated'));
-        setCreateModalOpen(false);
-        setTitle('');
-        setDescription('');
-        setBannerImage('');
-        setRedirectUrl('');
-        loadData();
-      } else {
-        showToast(json.message || 'Failed to create banner', 'error');
-      }
-    } catch (err) {
-      showToast('Error creating announcement banner', 'error');
-    } finally {
-      setSubmittingActionKey(null);
-    }
+    const created = await change('create-banner', null, () => AdminApiService.createAdvertisement({
+      title: title.trim(),
+      description: description || undefined,
+      banner_image: bannerImage,
+      advertisement_type: advertisementType,
+      redirect_url: redirectUrl || undefined,
+      button_text: buttonText || 'Learn More',
+      priority,
+      start_date: bannerStartTime(startDate),
+      end_date: bannerEndTime(endDate),
+      target_audience: targetAudience || undefined,
+      status: 'APPROVED', // Admin created ads are auto-approved
+    }), (ad: Advertisement) => (startsLater(ad)
+      ? `Banner saved. It goes live on ${formatBannerDate(ad.start_date)}`
+      : 'Admin announcement banner published live!'), 'success');
+    if (created) setCreateModalOpen(false);
   };
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -296,6 +225,7 @@ export const AdminAdvertisementPage: React.FC = () => {
     reader.readAsDataURL(file);
   };
 
+  const startsLater = (ad: Advertisement) => Boolean(ad.start_date && new Date(ad.start_date).getTime() > Date.now());
   const isAdLive = (ad: Advertisement) => {
     const isLiveStatus = (ad.status === 'APPROVED' || ad.status === 'PUBLISHED') && ad.is_active === true;
     const notExpired = !ad.end_date || new Date(ad.end_date).getTime() > Date.now();
@@ -343,6 +273,9 @@ export const AdminAdvertisementPage: React.FC = () => {
   });
 
   const getStatusPill = (status: string, ad?: Advertisement) => {
+    if (ad && isAdLive(ad) && startsLater(ad)) {
+      return <span style={{ background: '#dbeafe', color: '#1d4ed8', padding: '4px 10px', borderRadius: '999px', fontSize: '12px', fontWeight: 'bold' }}>Scheduled</span>;
+    }
     if (ad && isAdLive(ad)) {
       return <span style={{ background: '#dcfce7', color: '#15803d', padding: '4px 10px', borderRadius: '999px', fontSize: '12px', fontWeight: 'bold' }}>Live / Active</span>;
     }
@@ -396,7 +329,8 @@ export const AdminAdvertisementPage: React.FC = () => {
       </div>
 
       {/* System Analytics Overview Cards */}
-      {isLoading ? (
+      {counts.error && <LoadError stale={Boolean(analytics)} message={counts.error} onRetry={counts.reload} />}
+      {counts.loading ? (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '120px', gap: '12px', background: 'white', borderRadius: '14px', border: '1px solid #e2e8f0', marginBottom: '2rem' }}>
           <div style={{ width: '28px', height: '28px', border: '3px solid #e2e8f0', borderTop: '3px solid #2563eb', borderRadius: '50%', animation: 'spin 0.8s linear infinite' }}></div>
           <span style={{ fontSize: '14px', fontWeight: '600', color: '#64748b' }}>Fetching real-time advertisement analytics from database...</span>
@@ -417,11 +351,11 @@ export const AdminAdvertisementPage: React.FC = () => {
           </div>
           <div style={{ background: 'white', padding: '1.25rem', borderRadius: '14px', border: '1px solid #e2e8f0', boxShadow: '0 2px 8px rgba(0,0,0,0.04)' }}>
             <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#64748b', textTransform: 'uppercase' }}>System Total Views</div>
-            <div style={{ fontSize: '1.75rem', fontWeight: '800', color: '#2563eb', marginTop: '4px' }}>{analytics.total_views.toLocaleString()}</div>
+            <div style={{ fontSize: '1.75rem', fontWeight: '800', color: '#2563eb', marginTop: '4px' }}>{analytics.total_views.toLocaleString('en-IN')}</div>
           </div>
           <div style={{ background: 'white', padding: '1.25rem', borderRadius: '14px', border: '1px solid #e2e8f0', boxShadow: '0 2px 8px rgba(0,0,0,0.04)' }}>
             <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#64748b', textTransform: 'uppercase' }}>System Total Clicks</div>
-            <div style={{ fontSize: '1.75rem', fontWeight: '800', color: '#9333ea', marginTop: '4px' }}>{analytics.total_clicks.toLocaleString()}</div>
+            <div style={{ fontSize: '1.75rem', fontWeight: '800', color: '#9333ea', marginTop: '4px' }}>{analytics.total_clicks.toLocaleString('en-IN')}</div>
           </div>
           <div style={{ background: 'white', padding: '1.25rem', borderRadius: '14px', border: '1px solid #e2e8f0', boxShadow: '0 2px 8px rgba(0,0,0,0.04)' }}>
             <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#64748b', textTransform: 'uppercase' }}>Platform Avg CTR</div>
@@ -446,7 +380,7 @@ export const AdminAdvertisementPage: React.FC = () => {
           onClick={() => setActiveTab('live')}
           style={{ padding: '10px 16px', background: 'none', border: 'none', borderBottom: activeTab === 'live' ? '3px solid #16a34a' : 'none', fontWeight: 'bold', color: activeTab === 'live' ? '#16a34a' : '#64748b', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
         >
-          <span>Live Banners</span>
+          <span>Live & Scheduled Banners</span>
           {countLive > 0 && (
             <span style={{ background: '#16a34a', color: 'white', borderRadius: '999px', padding: '2px 8px', fontSize: '11px' }}>{countLive}</span>
           )}
@@ -504,7 +438,7 @@ export const AdminAdvertisementPage: React.FC = () => {
                   />
                   <div style={{ flex: 1 }}>
                     <div style={{ fontWeight: '700', color: '#1e293b' }}>{top.title}</div>
-                    <div style={{ fontSize: '12px', color: '#2563eb', fontWeight: 'bold' }}>{top.advertisement_type.replace('_', ' ')}</div>
+                    <div style={{ fontSize: '12px', color: '#2563eb', fontWeight: 'bold' }}>{top.advertisement_type.replace(/_/g, ' ')}</div>
                   </div>
                   <div style={{ textAlign: 'right', display: 'flex', gap: '1.5rem' }}>
                     <div><div style={{ fontSize: '10px', color: '#64748b', fontWeight: 'bold' }}>VIEWS</div><div style={{ fontSize: '1rem', fontWeight: '800' }}>{top.views_count}</div></div>
@@ -515,17 +449,19 @@ export const AdminAdvertisementPage: React.FC = () => {
               ))}
             </div>
           ) : (
-            <div style={{ color: '#64748b' }}>No analytics data logged yet.</div>
+            <div style={{ color: '#64748b' }}>No banner has been seen or clicked yet.</div>
           )}
         </div>
       ) : (
         <div style={{ background: 'white', borderRadius: '16px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
+          {list.data && list.error && <LoadError stale message={list.error} onRetry={list.reload} />}
           {isLoading ? (
             <div style={{ padding: '3rem', textAlign: 'center', color: '#64748b' }}>Loading advertisement requests...</div>
+          ) : !list.data ? (
+            <LoadError message={list.error || ''} onRetry={list.reload} />
           ) : displayedAds.length === 0 ? (
             <div style={{ padding: '4rem 2rem', textAlign: 'center', color: '#64748b' }}>
-              <h3>No {activeTab === 'pending' ? 'Pending' : ''} Advertisements Found</h3>
-              <p style={{ fontSize: '0.9rem' }}>All submitted employer banners have been processed.</p>
+              <h3>{EMPTY_TEXT[activeTab]}</h3>
             </div>
           ) : (
             <div style={{ overflowX: 'auto' }}>
@@ -566,12 +502,12 @@ export const AdminAdvertisementPage: React.FC = () => {
                       {/* Title & Type */}
                       <td style={{ padding: '14px 16px' }}>
                         <div style={{ fontWeight: '700', color: '#1e293b', marginBottom: '2px' }}>{ad.title}</div>
-                        <div style={{ fontSize: '12px', color: '#2563eb', fontWeight: 'bold' }}>{ad.advertisement_type.replace('_', ' ')}</div>
+                        <div style={{ fontSize: '12px', color: '#2563eb', fontWeight: 'bold' }}>{ad.advertisement_type.replace(/_/g, ' ')}</div>
                       </td>
 
                       {/* Employer */}
                       <td style={{ padding: '14px 16px' }}>
-                        <div style={{ fontWeight: '700', color: '#1e293b' }}>{ad.company_name || ad.employer_name || (ad.owner_type === 'ADMIN' ? 'Platform Admin' : 'Employer')}</div>
+                        <div style={{ fontWeight: '700', color: '#1e293b' }}>{ad.owner_type === 'ADMIN' ? 'Platform Admin' : ad.company_name || ad.employer_name || 'Deleted account'}</div>
                         <div style={{ fontSize: '11px', color: '#64748b' }}>{ad.owner_type}</div>
                       </td>
 
@@ -583,8 +519,8 @@ export const AdminAdvertisementPage: React.FC = () => {
 
                       {/* Schedule Dates */}
                       <td style={{ padding: '14px 16px', fontSize: '12px', color: '#64748b' }}>
-                        <div>From: {new Date(ad.start_date).toLocaleDateString()}</div>
-                        <div>To: {new Date(ad.end_date).toLocaleDateString()}</div>
+                        <div>From: {formatBannerDate(ad.start_date)}</div>
+                        <div>To: {formatBannerDate(ad.end_date)}</div>
                       </td>
 
                       {/* Actions */}
@@ -601,7 +537,7 @@ export const AdminAdvertisementPage: React.FC = () => {
                           {isAdPending(ad) && (
                             <>
                               <button
-                                onClick={() => setApprovingAd(ad)}
+                                onClick={() => openApprove(ad)}
                                 disabled={!!submittingActionKey}
                                 style={{ background: '#16a34a', color: 'white', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '12px', display: 'inline-flex', alignItems: 'center' }}
                               >
@@ -634,7 +570,7 @@ export const AdminAdvertisementPage: React.FC = () => {
                           {/* 3. Unpublished Banner Actions: ONLY PUBLISH (No delete option in unpublished section) */}
                           {isAdUnpublished(ad) && (
                             <button
-                              onClick={() => setApprovingAd(ad)}
+                              onClick={() => openApprove(ad)}
                               disabled={!!submittingActionKey}
                               style={{ background: '#2563eb', color: 'white', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '12px', display: 'inline-flex', alignItems: 'center' }}
                             >
@@ -647,7 +583,7 @@ export const AdminAdvertisementPage: React.FC = () => {
                           {isAdPast(ad) && (
                             <>
                               <button
-                                onClick={() => setApprovingAd(ad)}
+                                onClick={() => openApprove(ad)}
                                 disabled={!!submittingActionKey}
                                 style={{ background: '#2563eb', color: 'white', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '12px', display: 'inline-flex', alignItems: 'center' }}
                               >
@@ -690,33 +626,21 @@ export const AdminAdvertisementPage: React.FC = () => {
 
             {/* Exact rendered Banner Card Preview */}
             <div style={{ borderRadius: '20px', overflow: 'hidden', height: '280px', position: 'relative', background: '#0f172a', marginBottom: '1.5rem', boxShadow: '0 12px 32px rgba(15, 23, 42, 0.25)' }}>
-              <img
-                src={
-                  previewAd.banner_image && previewAd.banner_image.trim().length > 5
-                    ? previewAd.banner_image.trim()
-                    : 'https://images.unsplash.com/photo-1581091226825-a6a2a5aee158?auto=format&fit=crop&w=800&q=80'
-                }
-                alt={previewAd.title}
-                onError={(e) => {
-                  (e.currentTarget as HTMLImageElement).src =
-                    'https://images.unsplash.com/photo-1581091226825-a6a2a5aee158?auto=format&fit=crop&w=800&q=80';
-                }}
-                style={{
+<BannerImage src={previewAd.banner_image} alt={previewAd.title} style={{
                   position: 'absolute',
                   inset: 0,
                   width: '100%',
                   height: '100%',
                   objectFit: 'cover',
                   filter: isAdExpired(previewAd) ? 'grayscale(0.5)' : 'none'
-                }}
-              />
+                }} />
               {/* Dark Gradient Overlay */}
               <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(to right, rgba(15, 23, 42, 0.92) 0%, rgba(15, 23, 42, 0.6) 65%, transparent 100%)', zIndex: 2 }} />
 
               {/* Slide Content Overlay */}
               <div style={{ position: 'absolute', inset: 0, zIndex: 3, padding: '24px 32px', display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'flex-start', color: '#ffffff', maxWidth: '580px' }}>
                 <span style={{ background: '#2563eb', color: '#ffffff', padding: '4px 12px', borderRadius: '999px', fontSize: '11px', fontWeight: '800', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '10px', boxShadow: '0 2px 8px rgba(37, 99, 235, 0.4)' }}>
-                  {previewAd.advertisement_type.replace('_', ' ')}
+                  {previewAd.advertisement_type.replace(/_/g, ' ')}
                 </span>
                 <h2 style={{ fontSize: '1.7rem', fontWeight: '800', color: '#ffffff', margin: '0 0 8px 0', lineHeight: 1.2, textShadow: '0 2px 6px rgba(0,0,0,0.7)' }}>
                   {previewAd.title}
@@ -727,7 +651,7 @@ export const AdminAdvertisementPage: React.FC = () => {
                   </p>
                 )}
                 <button type="button" style={{ padding: '10px 22px', background: '#2563eb', color: '#ffffff', border: 'none', borderRadius: '10px', fontWeight: '800', fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '8px', boxShadow: '0 4px 12px rgba(37, 99, 235, 0.35)', cursor: 'default' }}>
-                  <span>{previewAd.button_text || 'Apply Now'}</span>
+                  <span>{previewAd.button_text || 'Learn More'}</span>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                     <line x1="5" y1="12" x2="19" y2="12" />
                     <polyline points="12 5 19 12 12 19" />
@@ -762,9 +686,9 @@ export const AdminAdvertisementPage: React.FC = () => {
 
             {/* Details Table */}
             <div style={{ background: '#f8fafc', borderRadius: '14px', padding: '1.25rem', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', fontSize: '13px', marginBottom: '1.5rem' }}>
-              <div><strong>Owner / Employer:</strong> {previewAd.company_name || previewAd.employer_name || 'Admin'}</div>
-              <div><strong>Status:</strong> {previewAd.status}</div>
-              <div><strong>Linked Job:</strong> {previewAd.job_title ? `${previewAd.job_title} (${previewAd.job_location})` : 'None (External Redirect)'}</div>
+              <div><strong>Owner / Employer:</strong> {previewAd.owner_type === 'ADMIN' ? 'Platform Admin' : previewAd.company_name || previewAd.employer_name || 'Deleted account'}</div>
+              <div><strong>Status:</strong> {getStatusPill(previewAd.status, previewAd)}</div>
+              <div><strong>Linked Job:</strong> {previewAd.job_title ? `${previewAd.job_title}${previewAd.job_location ? ` (${previewAd.job_location})` : ''}` : 'None'}</div>
               <div><strong>Priority:</strong> {previewAd.priority}</div>
             </div>
 
@@ -776,7 +700,7 @@ export const AdminAdvertisementPage: React.FC = () => {
               </div>
               <div>
                 <span style={{ fontSize: '0.75rem', fontWeight: '700', color: '#64748b', textTransform: 'uppercase' }}>Target Audience</span>
-                <p style={{ margin: '2px 0 0 0', fontWeight: '600', color: '#0f172a' }}>{previewAd.target_audience || 'All Platform Users'}</p>
+                <p style={{ margin: '2px 0 0 0', fontWeight: '600', color: '#0f172a' }}>{previewAd.target_audience || 'Not given'}</p>
               </div>
               <div>
                 <span style={{ fontSize: '0.75rem', fontWeight: '700', color: '#64748b', textTransform: 'uppercase' }}>Priority Level</span>
@@ -789,13 +713,13 @@ export const AdminAdvertisementPage: React.FC = () => {
               <div>
                 <span style={{ fontSize: '0.75rem', fontWeight: '700', color: '#64748b', textTransform: 'uppercase' }}>Date Range</span>
                 <p style={{ margin: '2px 0 0 0', fontWeight: '600', color: '#0f172a', fontSize: '0.85rem' }}>
-                  {previewAd.start_date ? new Date(previewAd.start_date).toLocaleDateString() : 'Immediate'} - {previewAd.end_date ? new Date(previewAd.end_date).toLocaleDateString() : 'Continuous'}
+                  {previewAd.start_date ? formatBannerDate(previewAd.start_date) : 'No start date'} - {previewAd.end_date ? formatBannerDate(previewAd.end_date) : 'No expiry date'}
                 </p>
               </div>
               <div>
                 <span style={{ fontSize: '0.75rem', fontWeight: '700', color: '#64748b', textTransform: 'uppercase' }}>Call to Action</span>
                 <p style={{ margin: '2px 0 0 0', fontWeight: '600', color: '#2563eb', fontSize: '0.85rem' }}>
-                  {previewAd.button_text || 'Learn More'} &rarr; <span style={{ color: '#64748b', fontSize: '0.8rem' }}>({previewAd.redirect_url})</span>
+                  {previewAd.button_text || 'Learn More'} &rarr; <span style={{ color: '#64748b', fontSize: '0.8rem' }}>({previewAd.redirect_url || 'no link'})</span>
                 </p>
               </div>
             </div>
@@ -813,7 +737,7 @@ export const AdminAdvertisementPage: React.FC = () => {
               {isAdPending(previewAd) && (
                 <>
                   <button
-                    onClick={() => setApprovingAd(previewAd)}
+                    onClick={() => openApprove(previewAd)}
                     disabled={!!submittingActionKey}
                     style={{ padding: '10px 22px', background: '#16a34a', color: 'white', border: 'none', borderRadius: '10px', fontWeight: 'bold', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
                   >
@@ -846,7 +770,7 @@ export const AdminAdvertisementPage: React.FC = () => {
               {/* 3. Unpublished Banner: ONLY Publish (No delete option in unpublished section) */}
               {isAdUnpublished(previewAd) && (
                 <button
-                  onClick={() => setApprovingAd(previewAd)}
+                  onClick={() => openApprove(previewAd)}
                   disabled={!!submittingActionKey}
                   style={{ padding: '10px 22px', background: '#2563eb', color: 'white', border: 'none', borderRadius: '10px', fontWeight: 'bold', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
                 >
@@ -859,7 +783,7 @@ export const AdminAdvertisementPage: React.FC = () => {
               {isAdPast(previewAd) && (
                 <>
                   <button
-                    onClick={() => setApprovingAd(previewAd)}
+                    onClick={() => openApprove(previewAd)}
                     disabled={!!submittingActionKey}
                     style={{ padding: '10px 22px', background: '#2563eb', color: 'white', border: 'none', borderRadius: '10px', fontWeight: 'bold', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
                   >
@@ -1023,7 +947,7 @@ export const AdminAdvertisementPage: React.FC = () => {
                 {approvingAd.title}
               </div>
               <div style={{ fontSize: '0.825rem', color: '#64748b' }}>
-                Owner: <span style={{ fontWeight: '600', color: '#334155' }}>{approvingAd.company_name || approvingAd.employer_name || approvingAd.owner_type || 'Employer'}</span>
+                Owner: <span style={{ fontWeight: '600', color: '#334155' }}>{approvingAd.owner_type === 'ADMIN' ? 'Platform Admin' : approvingAd.company_name || approvingAd.employer_name || 'Deleted account'}</span>
               </div>
               {approvingAd.job_title && (
                 <div style={{ fontSize: '0.825rem', color: '#64748b', marginTop: '2px' }}>
@@ -1032,8 +956,17 @@ export const AdminAdvertisementPage: React.FC = () => {
               )}
             </div>
 
+            {isAdExpired(approvingAd) && (
+              <div style={{ marginBottom: '1.25rem' }}>
+                <label htmlFor="new-end-date" style={{ display: 'block', fontWeight: '700', marginBottom: '6px', fontSize: '13px' }}>
+                  This banner's expiry date ({formatBannerDate(approvingAd.end_date)}) has passed. New expiry date *
+                </label>
+                <input id="new-end-date" type="date" required min={toIndiaDate()} value={newEndDate} onChange={(e) => setNewEndDate(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
+              </div>
+            )}
+
             <p style={{ fontSize: '0.9rem', color: '#475569', lineHeight: '1.5', margin: '0 0 1.5rem 0' }}>
-              Are you sure you want to approve this advertisement? It will go live immediately on the platform's homepage carousel and an approval confirmation email with in-app notification will be sent to the employer.
+              Are you sure you want to approve this advertisement? It will show on the platform's homepage carousel from its start date to the end of its expiry date, and an approval confirmation email with in-app notification will be sent to the employer.
             </p>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
@@ -1138,11 +1071,11 @@ export const AdminAdvertisementPage: React.FC = () => {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
                 <div>
                   <label style={{ display: 'block', fontWeight: '700', marginBottom: '6px', fontSize: '13px' }}>Start Date *</label>
-                  <input type="datetime-local" required value={startDate} onChange={(e) => setStartDate(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
+                  <input type="date" required value={startDate} onChange={(e) => setStartDate(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontWeight: '700', marginBottom: '6px', fontSize: '13px' }}>End Date *</label>
-                  <input type="datetime-local" required value={endDate} onChange={(e) => setEndDate(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
+                  <label style={{ display: 'block', fontWeight: '700', marginBottom: '6px', fontSize: '13px' }}>Expiry Date (shows until the end of this day) *</label>
+                  <input type="date" required min={startDate > toIndiaDate() ? startDate : toIndiaDate()} value={endDate} onChange={(e) => setEndDate(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
                 </div>
               </div>
 

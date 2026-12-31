@@ -155,30 +155,9 @@ export function getCompanyLogoDataUrl(companyName: string, customColor?: string)
 }
 
 /**
- * Pre-defined SVG Data URIs for key companies in the system
- */
-export const PRESET_COMPANY_LOGOS: Record<string, string> = {
-  'Tata AutoComp Systems': getCompanyLogoDataUrl('Tata AutoComp Systems', '#1E3A8A'),
-  'Bharat Forge Ltd': getCompanyLogoDataUrl('Bharat Forge Ltd', '#B45309'),
-  'Thermax Industrial': getCompanyLogoDataUrl('Thermax Industrial', '#047857'),
-  'Rucha Yantra Robotics': getCompanyLogoDataUrl('Rucha Yantra Robotics', '#6D28D9'),
-  'Varroc Engineering': getCompanyLogoDataUrl('Varroc Engineering', '#DC2626'),
-  'Sigma Electric': getCompanyLogoDataUrl('Sigma Electric', '#0891B2'),
-  'John Deere India': getCompanyLogoDataUrl('John Deere India', '#15803D'),
-  'Lupin Pharmaceuticals': getCompanyLogoDataUrl('Lupin Pharmaceuticals', '#BE185D'),
-  'Godrej & Boyce': getCompanyLogoDataUrl('Godrej & Boyce', '#4338CA'),
-  'Mahindra Heavy Engines': getCompanyLogoDataUrl('Mahindra Heavy Engines', '#B91C1C'),
-  'Finolex Cables': getCompanyLogoDataUrl('Finolex Cables', '#0369A1'),
-  'Endurance Technologies': getCompanyLogoDataUrl('Endurance Technologies', '#4F46E5'),
-  'Galaxy Care Hospital': getCompanyLogoDataUrl('Galaxy Care Hospital', '#EF4444'),
-  'Grand Regent Hotels': getCompanyLogoDataUrl('Grand Regent Hotels', '#D97706'),
-  'Orchids International School': getCompanyLogoDataUrl('Orchids International School', '#059669'),
-};
-
-/**
  * Get logo URL for any company name
  */
 export function getCompanyLogo(companyName?: string, customColor?: string): string {
   if (!companyName) return getCompanyLogoDataUrl('GreatKaam', '#2563EB');
-  return PRESET_COMPANY_LOGOS[companyName] || getCompanyLogoDataUrl(companyName, customColor);
+  return getCompanyLogoDataUrl(companyName, customColor);
 }

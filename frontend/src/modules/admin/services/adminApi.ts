@@ -1,3 +1,4 @@
+import type { Advertisement, AdvertisementAnalytics } from '../../../types/advertisement';
 import { apiFetch } from '../../../utils/api';
 
 // Helper to construct query string from params object
@@ -12,6 +13,34 @@ function getQueryString(params: Record<string, any> = {}): string {
   return query ? `?${query}` : '';
 }
 
+export type BroadcastChannel = 'IN_APP' | 'EMAIL' | 'PUSH';
+
+export interface BroadcastChannelResult {
+  total: number;
+  sent: number;
+  failed: number;
+  /** Nothing to send to, such as no phone. */
+  skipped: number;
+  waiting: number;
+  via: Record<string, number>;
+  reasons: { status: string; reason: string; count: number }[];
+}
+
+export interface Broadcast {
+  id: string;
+  subject: string;
+  message: string;
+  targetAudience: string;
+  channels: BroadcastChannel[];
+  /** null when an old broadcast did not record it. */
+  totalRecipients: number | null;
+  created_at: string;
+  /** null for broadcasts from before results were recorded. */
+  results: Partial<Record<BroadcastChannel, BroadcastChannelResult>> | null;
+  finished: boolean;
+  lastProgressAt: string | null;
+}
+
 export class AdminApiService {
   // Stats
   static async getDashboard() {
@@ -22,26 +51,26 @@ export class AdminApiService {
   }
 
   static async getJobStats(): Promise<{ total: number; pending: number; approved: number; rejected: number; today: number }> {
-    try {
-      const res = await apiFetch('/api/v1/admin/jobs/stats');
-      const json = await res.json();
-      if (res.ok && json.data) return json.data;
-    } catch (e) {
-      // Fallback below
-    }
-    try {
-      const d = await this.getDashboard();
-      if (d?.stats) {
-        return {
-          total: Number(d.stats.total_jobs || 0),
-          pending: Number(d.stats.pending_jobs || 0),
-          approved: Number(d.stats.approved_jobs || 0),
-          rejected: Number(d.stats.rejected_jobs || 0),
-          today: Number(d.stats.jobs_today || 0)
-        };
-      }
-    } catch {}
-    return { total: 0, pending: 0, approved: 0, rejected: 0, today: 0 };
+    const res = await apiFetch('/api/v1/admin/jobs/stats');
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.message || 'Failed to fetch the job counts');
+    return json.data;
+  }
+
+  /** What jobs really use, for the filter lists. */
+  static async getJobFilters(): Promise<{ industries: string[]; jobTypes: string[]; employers: string[] }> {
+    const res = await apiFetch('/api/v1/admin/jobs/filters');
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.message || 'Failed to fetch the job filters');
+    return json.data;
+  }
+
+  /** How many jobs, advertisements and reports wait for an admin. */
+  static async getPendingCounts(): Promise<{ jobs: number; advertisements: number; reports: number }> {
+    const res = await apiFetch('/api/v1/admin/pending-counts');
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.message || 'Failed to fetch the waiting counts');
+    return json.data;
   }
 
   // Users CRUD
@@ -78,15 +107,6 @@ export class AdminApiService {
     return json;
   }
 
-  static async resetUserPassword(id: string) {
-    const res = await apiFetch(`/api/v1/admin/users/${id}/reset-password`, {
-      method: 'POST'
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.message || 'Failed to reset password');
-    return json; // { success, tempPassword, message }
-  }
-
   // Specialized User management
   static async getEmployers(params: any = {}) {
     const res = await apiFetch(`/api/v1/admin/employers${getQueryString(params)}`);
@@ -107,13 +127,6 @@ export class AdminApiService {
     const res = await apiFetch(`/api/v1/admin/jobs${getQueryString(params)}`);
     const json = await res.json();
     if (!res.ok) throw new Error(json.message || 'Failed to fetch jobs');
-    return json.data;
-  }
-
-  static async getPendingJobs(params: any = {}) {
-    const res = await apiFetch(`/api/v1/admin/jobs/pending${getQueryString(params)}`);
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.message || 'Failed to fetch pending jobs');
     return json.data;
   }
 
@@ -293,19 +306,23 @@ export class AdminApiService {
   }
 
   // Broadcast System
-  static async getBroadcastHistory(params: any = {}) {
+  static async getBroadcastHistory(params: any = {}): Promise<{ data: Broadcast[]; total: number }> {
     const res = await apiFetch(`/api/v1/admin/broadcast/history${getQueryString(params)}`);
     const json = await res.json();
     if (!res.ok) throw new Error(json.message || 'Failed to fetch broadcast history');
-    // API returns { success, data: { data: [...], total, page, limit } }
-    const payload = json.data;
-    if (payload && Array.isArray(payload.data)) return payload.data;
-    if (Array.isArray(payload)) return payload;
-    return [];
+    return json.data;
+  }
+
+  /** The categories and trades that a broadcast to one group of workers can go to. */
+  static async getWorkerCategories(): Promise<string[]> {
+    const res = await apiFetch('/api/v1/admin/broadcast/worker-categories');
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.message || 'Failed to fetch the worker categories');
+    return json.data;
   }
 
   static async broadcastNotifications(data: {
-    targetAudience: 'ALL' | 'WORKERS' | 'EMPLOYERS' | 'CATEGORY_WORKERS';
+    targetAudience: 'ALL' | 'WORKERS' | 'EMPLOYERS' | 'CATEGORY_WORKERS' | 'ME';
     category?: string;
     channels: ('IN_APP' | 'EMAIL' | 'PUSH')[];
     subject: string;
@@ -318,6 +335,90 @@ export class AdminApiService {
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.message || 'Failed to dispatch broadcast');
-    return json;
+    return json.data as Broadcast;
+  }
+
+  static async getBroadcast(id: string): Promise<Broadcast> {
+    const res = await apiFetch(`/api/v1/admin/broadcast/${id}`);
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.message || 'Failed to fetch the broadcast');
+    return json.data;
+  }
+
+  // Support tickets
+  private static async support<T>(url: string, failure: string, options: RequestInit = {}): Promise<T> {
+    const res = await apiFetch(url, options);
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.message || failure);
+    return json.data;
+  }
+
+  /** The newest `count` tickets that match, asked for in parts because the server sends at most 200 at once. */
+  static async getTickets(filters: Record<string, string>, count: number): Promise<{ tickets: any[]; total: number }> {
+    const tickets: any[] = [];
+    let total = 0;
+    do {
+      const params = getQueryString({ ...filters, limit: Math.min(200, count - tickets.length), offset: tickets.length });
+      const res = await apiFetch(`/api/admin/support${params}`);
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.message || 'Failed to load the support tickets');
+      tickets.push(...json.data);
+      total = json.total;
+      if (!json.data.length) break;
+    } while (tickets.length < Math.min(count, total));
+    return { tickets, total };
+  }
+
+  static getSupportAnalytics() {
+    return this.support<any>('/api/admin/support/analytics', 'Failed to load the ticket counts');
+  }
+
+  static getTicket(id: string) {
+    return this.support<{ ticket: any; messages: any[] }>(`/api/support/tickets/${id}`, 'Failed to load the conversation');
+  }
+
+  static replyToTicket(reply: { ticketId: string; message: string; attachmentBase64?: string; attachmentName?: string }) {
+    return this.support('/api/admin/support/reply', 'Failed to send the reply', { method: 'POST', body: JSON.stringify(reply) });
+  }
+
+  /** An empty adminId takes the ticket away from whoever has it. */
+  static assignTicket(ticketId: string, adminId: string) {
+    return this.support('/api/admin/support/assign', 'Failed to assign the ticket', { method: 'POST', body: JSON.stringify({ ticketId, adminId }) });
+  }
+
+  static updateTicket(id: string, change: { status?: string; priority?: string }) {
+    return this.support(`/api/admin/support/${id}`, 'Failed to update the ticket', { method: 'PATCH', body: JSON.stringify(change) });
+  }
+
+  static deleteTicket(id: string) {
+    return this.support(`/api/admin/support/${id}`, 'Failed to delete the ticket', { method: 'DELETE' });
+  }
+
+  // Advertisement banners
+  private static async ads<T>(path: string, failure: string, options: RequestInit = {}): Promise<T> {
+    const res = await apiFetch(`/api/v1/admin/advertisements${path}`, options);
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.message || failure);
+    return json.data;
+  }
+
+  static getAdvertisements() {
+    return this.ads<Advertisement[]>('', 'Failed to load the advertisements');
+  }
+
+  static getAdvertisementAnalytics() {
+    return this.ads<AdvertisementAnalytics>('/analytics', 'Failed to load the advertisement counts');
+  }
+
+  static createAdvertisement(banner: Record<string, unknown>) {
+    return this.ads<Advertisement>('', 'Failed to create the banner', { method: 'POST', body: JSON.stringify(banner) });
+  }
+
+  static changeAdvertisement(id: string, action: 'approve' | 'reject' | 'unpublish', body: Record<string, unknown>) {
+    return this.ads<Advertisement>(`/${id}/${action}`, `Failed to ${action} the advertisement`, { method: 'PATCH', body: JSON.stringify(body) });
+  }
+
+  static deleteAdvertisement(id: string) {
+    return this.ads<unknown>(`/${id}`, 'Failed to delete the advertisement', { method: 'DELETE' });
   }
 }

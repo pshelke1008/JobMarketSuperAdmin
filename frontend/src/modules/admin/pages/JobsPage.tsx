@@ -1,8 +1,14 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useState } from 'react';
 import { AdminApiService } from '../services/adminApi';
 import { useToast } from '../../../hooks/useToast';
 import { CompanyDefaultLogo } from '../../../components/company/CompanyDefaultLogo';
-import { formatNumber, formatSalaryRange } from '../../../utils/helpers';
+import { JobPerkChips } from '../components/JobPerkChips';
+import { ListState, TablePager } from '../components/ListParts';
+import { useLiveData } from '../hooks/useLiveData';
+import { showDate } from '../../../utils/adminDates';
+import { copyToClipboard } from '../../../utils/helpers';
+import { getJobStatus, JOB_STATUS_CLASSES, JOB_STATUS_LABELS } from '../../../utils/jobStatus';
+import { showExperience, showSalary, toList } from '../../../utils/jobText';
 import {
   Eye,
   EyeOff,
@@ -12,7 +18,6 @@ import {
   Clock,
   Users,
   IndianRupee,
-  Zap,
   Building2,
   UserCheck,
   Mail,
@@ -24,22 +29,20 @@ import {
   Layers,
   GraduationCap,
   Home,
-  Utensils,
-  Bus,
   Building,
   Sparkles,
   ListChecks,
   Copy,
-  Check,
-  Hash
+  Check
 } from 'lucide-react';
 
+const LIMIT = 10;
+// The server never makes an unpublished or deleted job live again; the employer posts a new one
+const canPublish = (job: any) => ['PENDING_REVIEW', 'REJECTED', 'CLOSED'].includes(getJobStatus(job));
+
 export const JobsPage: React.FC = () => {
-  const [jobs, setJobs] = useState<any[]>([]);
-  const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [limit] = useState(10);
-  const [loading, setLoading] = useState(true);
+  const [searchText, setSearchText] = useState('');
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
 
@@ -48,9 +51,12 @@ export const JobsPage: React.FC = () => {
   const [detailsModalOpen, setDetailsModalOpen] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
 
-  const handleCopyJobId = (id: string) => {
-    if (!id) return;
-    navigator.clipboard.writeText(id);
+  const query = { search, status, page, limit: LIMIT };
+  const { data, error, loading, reload } = useLiveData<any>(() => AdminApiService.getJobs(query), JSON.stringify(query));
+  const jobs: any[] = data?.data || [];
+
+  const handleCopyJobId = async (id: string) => {
+    if (!id || !(await copyToClipboard(id))) return;
     setCopiedJobId(id);
     showToast('Job ID copied to clipboard! 📋', 'success');
     setTimeout(() => setCopiedJobId(null), 2500);
@@ -70,32 +76,11 @@ export const JobsPage: React.FC = () => {
 
   const { showToast } = useToast();
 
-  const fetchJobs = useCallback(async () => {
-    try {
-      setLoading(true);
-      const res = await AdminApiService.getJobs({
-        page,
-        limit,
-        search,
-        status
-      });
-      setJobs(res.data || []);
-      setTotal(res.total || 0);
-    } catch (err: any) {
-      showToast('Failed to fetch job postings', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [page, limit, search, status, showToast]);
-
-  useEffect(() => {
-    fetchJobs();
-  }, [page, status]);
-
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setSearch(searchText.trim());
     setPage(1);
-    fetchJobs();
+    reload();
   };
 
   const handleOpenDetails = async (jobId: string) => {
@@ -104,7 +89,7 @@ export const JobsPage: React.FC = () => {
       setSelectedJob(details);
       setDetailsModalOpen(true);
     } catch (err: any) {
-      showToast('Failed to fetch job details', 'error');
+      showToast(err.message || 'Failed to fetch job details', 'error');
     }
   };
 
@@ -123,7 +108,8 @@ export const JobsPage: React.FC = () => {
       setPublishModalOpen(false);
       setDetailsModalOpen(false);
       setJobToPublish(null);
-      fetchJobs();
+      reload();
+      window.dispatchEvent(new CustomEvent('jobs-count-updated'));
     } catch (err: any) {
       showToast(err.message || 'Failed to publish job', 'error');
     } finally {
@@ -152,7 +138,8 @@ export const JobsPage: React.FC = () => {
       setUnpublishModalOpen(false);
       setDetailsModalOpen(false);
       setJobToUnpublish(null);
-      fetchJobs();
+      reload();
+      window.dispatchEvent(new CustomEvent('jobs-count-updated'));
     } catch (err: any) {
       showToast(err.message || 'Failed to unpublish job', 'error');
     } finally {
@@ -181,7 +168,8 @@ export const JobsPage: React.FC = () => {
       setDeleteModalOpen(false);
       setDetailsModalOpen(false);
       setJobToDelete(null);
-      fetchJobs();
+      reload();
+      window.dispatchEvent(new CustomEvent('jobs-count-updated'));
     } catch (err: any) {
       showToast(err.message || 'Failed to delete job', 'error');
     } finally {
@@ -203,8 +191,8 @@ export const JobsPage: React.FC = () => {
             <input
               type="text"
               placeholder="Search by job title, company..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
               className="navbar-search-input"
               style={{ width: '100%', paddingLeft: '12px' }}
             />
@@ -215,6 +203,7 @@ export const JobsPage: React.FC = () => {
             <option value="APPROVED">Approved / Live</option>
             <option value="PENDING_REVIEW">Pending Review</option>
             <option value="REJECTED">Rejected</option>
+            <option value="CLOSED">Closed</option>
             <option value="UNPUBLISHED">Unpublished</option>
           </select>
 
@@ -226,17 +215,10 @@ export const JobsPage: React.FC = () => {
 
       {/* Table grid */}
       <div className="admin-card">
-        {loading ? (
-          <div style={{ padding: '40px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            {Array.from({ length: 5 }).map((_, i) => (
-              <div key={i} style={{ height: '35px', background: '#e2e8f0', borderRadius: '4px', animation: 'pulse 1.5s infinite' }}></div>
-            ))}
-          </div>
-        ) : jobs.length === 0 ? (
-          <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-secondary)' }}>
-            No jobs posted on the platform.
-          </div>
-        ) : (
+        <ListState
+          loading={loading} error={error} hasData={Boolean(data)} empty={jobs.length === 0} onRetry={reload}
+          emptyText={search || status ? 'No jobs match these filters.' : 'No jobs have been posted yet.'}
+        >
           <div className="table-wrapper">
             <table className="admin-table">
               <thead>
@@ -267,22 +249,22 @@ export const JobsPage: React.FC = () => {
                         <span>{job.company}</span>
                       </div>
                     </td>
-                    <td>{job.location}</td>
-                    <td>{((job as any).experience_required === false || (job.min_experience === 0 && (job.max_experience === 0 || !job.max_experience))) ? 'Fresher' : `${job.min_experience} - ${job.max_experience} Yrs`}</td>
-                    <td>{formatSalaryRange(job.salary_min, job.salary_max)}</td>
-                    <td>{job.openings}</td>
+                    <td>{job.location || '—'}</td>
+                    <td>{showExperience(job)}</td>
+                    <td>{showSalary(job)}</td>
+                    <td>{job.openings ?? '—'}</td>
                     <td>
-                      <span className={`status-badge ${job.status === 'APPROVED' ? 'status-active' : job.status === 'REJECTED' ? 'status-blocked' : job.status === 'UNPUBLISHED' ? 'status-inactive' : 'status-pending'}`}>
-                        {job.status === 'APPROVED' ? 'Live' : job.status === 'REJECTED' ? 'Rejected' : job.status === 'UNPUBLISHED' ? 'Unpublished' : 'Pending Review'}
+                      <span className={`status-badge ${JOB_STATUS_CLASSES[getJobStatus(job)]}`}>
+                        {JOB_STATUS_LABELS[getJobStatus(job)]}
                       </span>
                     </td>
-                    <td>{new Date(job.posted_at).toLocaleDateString()}</td>
+                    <td>{showDate(job.posted_at || job.created_at)}</td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                       <button className="action-btn edit" title="Review Details" onClick={() => handleOpenDetails(job.id)} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: '6px' }}>
                         <Eye size={15} />
                       </button>
 
-                      {job.status !== 'APPROVED' ? (
+                      {getJobStatus(job) !== 'APPROVED' ? canPublish(job) && (
                         <button className="action-btn" title="Publish Job" onClick={() => handlePublishClick(job)} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: '6px', color: '#16a34a' }}>
                           <CheckCircle2 size={15} />
                         </button>
@@ -301,21 +283,9 @@ export const JobsPage: React.FC = () => {
               </tbody>
             </table>
 
-            {/* Pagination Controls */}
-            <div className="table-pagination">
-              <span>Showing {jobs.length} of {total} jobs</span>
-              <div className="pagination-btn-group">
-                <button className="pagination-btn" onClick={() => setPage(p => Math.max(p - 1, 1))} disabled={page === 1}>
-                  Previous
-                </button>
-                <span style={{ display: 'flex', alignItems: 'center', padding: '0 8px' }}>Page {page} of {Math.ceil(total / limit) || 1}</span>
-                <button className="pagination-btn" onClick={() => setPage(p => p + 1)} disabled={page >= Math.ceil(total / limit)}>
-                  Next
-                </button>
-              </div>
-            </div>
+            <TablePager shown={jobs.length} total={data?.total || 0} what="jobs" page={page} limit={LIMIT} onPage={setPage} />
           </div>
-        )}
+        </ListState>
       </div>
 
       {/* Details Modal */}
@@ -326,12 +296,9 @@ export const JobsPage: React.FC = () => {
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   <h2 className="drawer-title" style={{ fontSize: '18px', fontWeight: '800', color: '#0f172a', margin: 0 }}>Job Details</h2>
-                  <span className={`status-badge ${selectedJob.status === 'APPROVED' ? 'status-active' : selectedJob.status === 'REJECTED' ? 'status-blocked' : selectedJob.status === 'UNPUBLISHED' ? 'status-inactive' : 'status-pending'}`} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                    {selectedJob.status === 'APPROVED' ? <CheckCircle2 size={12} /> : selectedJob.status === 'REJECTED' ? <XCircle size={12} /> : selectedJob.status === 'UNPUBLISHED' ? <EyeOff size={12} /> : <Clock size={12} />}
-                    {selectedJob.status === 'APPROVED' ? 'Live' : selectedJob.status === 'REJECTED' ? 'Rejected' : selectedJob.status === 'UNPUBLISHED' ? 'Unpublished' : 'Pending Review'}
-                  </span>
-                  <span style={{ fontSize: '11.5px', fontWeight: '700', fontFamily: 'monospace', background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', padding: '2px 8px', borderRadius: '5px' }}>
-                    ID: {selectedJob.id}
+                  <span className={`status-badge ${JOB_STATUS_CLASSES[getJobStatus(selectedJob)]}`} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                    {getJobStatus(selectedJob) === 'APPROVED' ? <CheckCircle2 size={12} /> : getJobStatus(selectedJob) === 'PENDING_REVIEW' ? <Clock size={12} /> : getJobStatus(selectedJob) === 'REJECTED' ? <XCircle size={12} /> : <EyeOff size={12} />}
+                    {JOB_STATUS_LABELS[getJobStatus(selectedJob)]}
                   </span>
                 </div>
                 <p style={{ margin: '2px 0 0 0', fontSize: '12.5px', color: '#64748b' }}>Complete specifications and recruiter information for this listing</p>
@@ -341,7 +308,7 @@ export const JobsPage: React.FC = () => {
               </button>
             </div>
             
-            <div className="drawer-body" style={{ padding: '24px', maxHeight: '72vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '18px' }}>
+            <div className="drawer-body" style={{ padding: '24px', minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '18px' }}>
               {/* Recruiter / Header Card */}
               <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px', display: 'flex', gap: '16px', alignItems: 'flex-start' }}>
                 <CompanyDefaultLogo 
@@ -351,7 +318,7 @@ export const JobsPage: React.FC = () => {
                   borderRadius="10px"
                 />
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '8px', marginBottom: '6px' }}>
                     <h3 style={{ fontSize: '19px', fontWeight: '800', color: '#0f172a', margin: 0, lineHeight: 1.3 }}>{selectedJob.title}</h3>
                     <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#ffffff', border: '1px solid #cbd5e1', padding: '3px 8px', borderRadius: '6px', fontSize: '12px' }}>
                       <span style={{ color: '#64748b', fontWeight: '700', fontSize: '10.5px', letterSpacing: '0.4px', textTransform: 'uppercase' }}>Job ID:</span>
@@ -375,7 +342,7 @@ export const JobsPage: React.FC = () => {
                     )}
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                       <UserCheck size={15} style={{ color: '#475569', flexShrink: 0 }} />
-                      <span><strong>Employer:</strong> {selectedJob.employer_name || 'Direct Recruiter'}</span>
+                      <span><strong>Employer:</strong> {selectedJob.employer_name || 'No employer account'}</span>
                       {selectedJob.employer_email && (
                         <span style={{ color: '#64748b', display: 'inline-flex', alignItems: 'center', gap: '4px', marginLeft: '6px' }}>
                           <Mail size={13} /> {selectedJob.employer_email}
@@ -398,39 +365,6 @@ export const JobsPage: React.FC = () => {
                   Job Metadata
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 16px', fontSize: '13.5px' }}>
-                  {/* Job ID Row */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', gridColumn: 'span 2', background: '#f8fafc', padding: '10px 14px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
-                    <div style={{ width: '28px', height: '28px', borderRadius: '6px', background: '#eff6ff', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                      <Hash size={15} style={{ color: '#2563eb' }} />
-                    </div>
-                    <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                      <div>
-                        <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: '700', textTransform: 'uppercase' }}>Unique Job ID</span>
-                        <strong style={{ color: '#0f172a', fontFamily: 'monospace', fontSize: '13px', userSelect: 'all', wordBreak: 'break-all' }}>{selectedJob.id}</strong>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyJobId(selectedJob.id)}
-                        style={{
-                          background: copiedJobId === selectedJob.id ? '#dcfce7' : '#ffffff',
-                          border: copiedJobId === selectedJob.id ? '1px solid #86efac' : '1px solid #cbd5e1',
-                          borderRadius: '6px',
-                          padding: '4px 10px',
-                          fontSize: '12px',
-                          fontWeight: '600',
-                          color: copiedJobId === selectedJob.id ? '#15803d' : '#2563eb',
-                          cursor: 'pointer',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '5px'
-                        }}
-                        title="Copy Job ID to clipboard"
-                      >
-                        {copiedJobId === selectedJob.id ? <Check size={13} /> : <Copy size={13} />}
-                        <span>{copiedJobId === selectedJob.id ? 'Copied' : 'Copy ID'}</span>
-                      </button>
-                    </div>
-                  </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <div style={{ width: '28px', height: '28px', borderRadius: '6px', background: '#eff6ff', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                       <MapPin size={15} style={{ color: '#2563eb' }} />
@@ -447,7 +381,7 @@ export const JobsPage: React.FC = () => {
                     </div>
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '11px' }}>Industry</span>
-                      <strong style={{ color: '#0f172a' }}>{selectedJob.industry || 'General'}</strong>
+                      <strong style={{ color: '#0f172a' }}>{selectedJob.industry || '—'}</strong>
                     </div>
                   </div>
 
@@ -457,7 +391,7 @@ export const JobsPage: React.FC = () => {
                     </div>
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '11px' }}>Trade / Role</span>
-                      <strong style={{ color: '#0f172a' }}>{selectedJob.trade || selectedJob.category || 'Standard'}</strong>
+                      <strong style={{ color: '#0f172a' }}>{selectedJob.trade || '—'}</strong>
                     </div>
                   </div>
 
@@ -468,9 +402,7 @@ export const JobsPage: React.FC = () => {
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '11px' }}>Experience Required</span>
                       <strong style={{ color: '#0f172a' }}>
-                        {((selectedJob as any).experience_required === false || (selectedJob.min_experience === 0 && (selectedJob.max_experience === 0 || !selectedJob.max_experience)))
-                          ? 'Freshers (No Exp)'
-                          : `${selectedJob.min_experience} - ${selectedJob.max_experience} Years`}
+                        {showExperience(selectedJob)}
                       </strong>
                     </div>
                   </div>
@@ -481,7 +413,7 @@ export const JobsPage: React.FC = () => {
                     </div>
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '11px' }}>Job Type</span>
-                      <strong style={{ color: '#0f172a' }}>{selectedJob.job_type || 'Full-time'}</strong>
+                      <strong style={{ color: '#0f172a' }}>{selectedJob.job_type || '—'}</strong>
                     </div>
                   </div>
 
@@ -491,7 +423,7 @@ export const JobsPage: React.FC = () => {
                     </div>
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '11px' }}>Work Mode</span>
-                      <strong style={{ color: '#0f172a' }}>{selectedJob.work_mode || 'On-site'}</strong>
+                      <strong style={{ color: '#0f172a' }}>{selectedJob.work_mode || '—'}</strong>
                     </div>
                   </div>
 
@@ -501,7 +433,7 @@ export const JobsPage: React.FC = () => {
                     </div>
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '11px' }}>Vacancies</span>
-                      <strong style={{ color: '#0f172a' }}>{selectedJob.openings} openings</strong>
+                      <strong style={{ color: '#0f172a' }}>{selectedJob.openings ?? '—'}</strong>
                     </div>
                   </div>
 
@@ -511,7 +443,7 @@ export const JobsPage: React.FC = () => {
                     </div>
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '11px' }}>Gender Preference</span>
-                      <strong style={{ color: '#0f172a' }}>{selectedJob.gender || 'Any'}</strong>
+                      <strong style={{ color: '#0f172a' }}>{selectedJob.gender || 'Not given'}</strong>
                     </div>
                   </div>
                 </div>
@@ -525,22 +457,9 @@ export const JobsPage: React.FC = () => {
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '16px', fontWeight: '800', color: '#1e3a8a', marginBottom: '12px' }}>
                   <IndianRupee size={20} style={{ color: '#2563eb' }} />
-                  <span>{formatSalaryRange(selectedJob.salary_min, selectedJob.salary_max)}{((Number(selectedJob.salary_min) || 0) > 0 || (Number(selectedJob.salary_max) || 0) > 0) ? ' per month' : ''}</span>
+                  <span>{showSalary(selectedJob)}</span>
                 </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', fontSize: '12.5px' }}>
-                  <span style={{ padding: '6px 12px', borderRadius: '8px', background: selectedJob.overtime ? '#dbeafe' : '#f1f5f9', color: selectedJob.overtime ? '#1d4ed8' : '#64748b', border: selectedJob.overtime ? '1px solid #bfdbfe' : '1px solid #e2e8f0', fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                    <Zap size={14} style={{ color: selectedJob.overtime ? '#2563eb' : '#94a3b8' }} /> Overtime: {selectedJob.overtime ? 'Yes' : 'No'}
-                  </span>
-                  <span style={{ padding: '6px 12px', borderRadius: '8px', background: selectedJob.accommodation ? '#dbeafe' : '#f1f5f9', color: selectedJob.accommodation ? '#1d4ed8' : '#64748b', border: selectedJob.accommodation ? '1px solid #bfdbfe' : '1px solid #e2e8f0', fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                    <Home size={14} style={{ color: selectedJob.accommodation ? '#2563eb' : '#94a3b8' }} /> Accommodation: {selectedJob.accommodation ? 'Provided' : 'No'}
-                  </span>
-                  <span style={{ padding: '6px 12px', borderRadius: '8px', background: selectedJob.canteen ? '#dbeafe' : '#f1f5f9', color: selectedJob.canteen ? '#1d4ed8' : '#64748b', border: selectedJob.canteen ? '1px solid #bfdbfe' : '1px solid #e2e8f0', fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                    <Utensils size={14} style={{ color: selectedJob.canteen ? '#2563eb' : '#94a3b8' }} /> Canteen: {selectedJob.canteen ? 'Available' : 'No'}
-                  </span>
-                  <span style={{ padding: '6px 12px', borderRadius: '8px', background: selectedJob.bus_facility ? '#dbeafe' : '#f1f5f9', color: selectedJob.bus_facility ? '#1d4ed8' : '#64748b', border: selectedJob.bus_facility ? '1px solid #bfdbfe' : '1px solid #e2e8f0', fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                    <Bus size={14} style={{ color: selectedJob.bus_facility ? '#2563eb' : '#94a3b8' }} /> Bus Service: {selectedJob.bus_facility ? 'Provided' : 'No'}
-                  </span>
-                </div>
+                <JobPerkChips job={selectedJob} />
               </div>
 
               {/* Job Description */}
@@ -553,21 +472,21 @@ export const JobsPage: React.FC = () => {
               </div>
 
               {/* Requirements */}
-              {selectedJob.requirements && selectedJob.requirements.length > 0 && (
+              {toList(selectedJob.requirements).length > 0 && (
                 <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px' }}>
                   <div style={{ fontSize: '11px', fontWeight: '800', letterSpacing: '0.5px', textTransform: 'uppercase', color: '#64748b', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <ListChecks size={15} style={{ color: '#2563eb' }} />
                     Requirements & Qualifications
                   </div>
                   <ul style={{ margin: 0, paddingLeft: '20px', fontSize: '13.5px', color: '#334155', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    {selectedJob.requirements.map((req: string, i: number) => <li key={i}>{req}</li>)}
+                    {toList(selectedJob.requirements).map((req, i) => <li key={i}>{req}</li>)}
                   </ul>
                 </div>
               )}
             </div>
 
-            <div style={{ padding: '16px 24px', background: '#f8fafc', borderTop: '1px solid #e2e8f0', display: 'flex', gap: '12px' }}>
-              {selectedJob.status !== 'APPROVED' ? (
+            <div style={{ padding: '16px 24px 24px', flexShrink: 0, background: '#f8fafc', borderTop: '1px solid #e2e8f0', display: 'flex', gap: '12px' }}>
+              {getJobStatus(selectedJob) !== 'APPROVED' ? canPublish(selectedJob) && (
                 <button className="btn btn-primary" style={{ flex: 1, background: '#16a34a', color: '#ffffff', border: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }} onClick={() => handlePublishClick(selectedJob)} disabled={actionLoading}>
                   <CheckCircle2 size={16} /> Publish Listing
                 </button>
@@ -613,7 +532,7 @@ export const JobsPage: React.FC = () => {
               <div style={{ fontSize: '12.5px', color: '#475569', display: 'flex', flexDirection: 'column', gap: '4px' }}>
                 <div><strong>Company:</strong> {jobToPublish.company || '—'}</div>
                 <div><strong>Location:</strong> {jobToPublish.location}</div>
-                <div><strong>Salary:</strong> {formatSalaryRange(jobToPublish.salary_min, jobToPublish.salary_max)}{((Number(jobToPublish.salary_min) || 0) > 0 || (Number(jobToPublish.salary_max) || 0) > 0) ? ' / month' : ''}</div>
+                <div><strong>Salary:</strong> {showSalary(jobToPublish)}</div>
               </div>
             </div>
 
@@ -760,7 +679,7 @@ export const JobsPage: React.FC = () => {
                   Permanently Delete Job?
                 </h3>
                 <p style={{ margin: 0, fontSize: '13.5px', color: '#dc2626', fontWeight: '600', lineHeight: '20px' }}>
-                  This action is permanent and completely deletes the job listing from the database.
+                  The job disappears for everyone and cannot be brought back. Its applications stay on record.
                 </p>
               </div>
               <button onClick={() => setDeleteModalOpen(false)} style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '4px' }}>
@@ -825,7 +744,7 @@ export const JobsPage: React.FC = () => {
                     resize: 'vertical',
                     boxSizing: 'border-box'
                   }} 
-                  placeholder="Specify why this job listing is being permanently purged from the system..." 
+                  placeholder="Specify why this job listing is being deleted..." 
                   value={deleteReason} 
                   onChange={(e) => setDeleteReason(e.target.value)} 
                   required 

@@ -1,150 +1,33 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useState } from 'react';
 import { AdminApiService } from '../services/adminApi';
-import { useToast } from '../../../hooks/useToast';
-import { getInitials, safeJsonParse } from '../../../utils/helpers';
+import { getInitials } from '../../../utils/helpers';
+import { showDate } from '../../../utils/adminDates';
 import { ResumePreviewModal } from '../../../components/profile/ResumePreviewModal';
-import { AdminConfirmationModal } from '../components/AdminConfirmationModal';
+import { ListState, TablePager } from '../components/ListParts';
 import { UserDossierDrawer } from '../components/UserDossierDrawer';
-import { ShieldAlert, ShieldCheck, Eye } from 'lucide-react';
+import { useAccountActions } from '../hooks/useAccountActions';
+import { useLiveData } from '../hooks/useLiveData';
+import { Eye } from 'lucide-react';
+
+const LIMIT = 10;
 
 export const WorkerManagementPage: React.FC = () => {
-  const [workers, setWorkers] = useState<any[]>([]);
-  const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [limit] = useState(10);
-  const [loading, setLoading] = useState(true);
+  const [searchText, setSearchText] = useState('');
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
-  const [previewResume, setPreviewResume] = useState<any>(null);
-  const [previewUserId, setPreviewUserId] = useState<string>('');
+  const [preview, setPreview] = useState<{ resume: any; userId: string } | null>(null);
 
-  const [selectedWorker, setSelectedWorker] = useState<any>(null);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerLoading, setDrawerLoading] = useState(false);
-
-  // In-Screen Professional Confirmation Modal State
-  const [confirmModal, setConfirmModal] = useState<{
-    isOpen: boolean;
-    title: string;
-    message: React.ReactNode;
-    confirmText?: string;
-    cancelText?: string;
-    variant?: 'danger' | 'warning' | 'primary' | 'success' | 'info';
-    icon?: React.ReactNode;
-    loading?: boolean;
-    showCancel?: boolean;
-    onConfirm: () => void | Promise<void>;
-  }>({
-    isOpen: false,
-    title: '',
-    message: '',
-    onConfirm: () => {},
-  });
-
-  const { showToast } = useToast();
-
-  const fetchWorkers = useCallback(async () => {
-    try {
-      setLoading(true);
-      const res = await AdminApiService.getWorkers({
-        page,
-        limit,
-        search,
-        status
-      });
-      setWorkers(res.data || []);
-      setTotal(res.total || 0);
-    } catch (err: any) {
-      showToast('Failed to fetch worker list', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [page, limit, search, status, showToast]);
-
-  useEffect(() => {
-    fetchWorkers();
-  }, [page, status]);
+  const query = { search, status, page, limit: LIMIT };
+  const { data, error, loading, reload } = useLiveData<any>(() => AdminApiService.getWorkers(query), JSON.stringify(query));
+  const workers: any[] = data?.data || [];
+  const { profile, profileOpen, profileLoading, openProfile, closeProfile, changeStatus, deleteAccount, dialog } = useAccountActions('worker', reload);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setSearch(searchText.trim());
     setPage(1);
-    fetchWorkers();
-  };
-
-  const handleOpenDrawer = async (userId: string) => {
-    try {
-      setDrawerLoading(true);
-      setDrawerOpen(true);
-      const details = await AdminApiService.getUser(userId);
-      setSelectedWorker(details);
-    } catch (err: any) {
-      showToast('Failed to fetch worker dossier', 'error');
-      setDrawerOpen(false);
-    } finally {
-      setDrawerLoading(false);
-    }
-  };
-
-  const handleStatusChange = (userId: string, newStatus: 'ACTIVE' | 'INACTIVE' | 'BLOCKED', workerName?: string) => {
-    const nameStr = workerName || 'this worker';
-    
-    if (newStatus === 'BLOCKED') {
-      setConfirmModal({
-        isOpen: true,
-        title: 'Block Worker Account?',
-        icon: <ShieldAlert size={28} />,
-        variant: 'danger',
-        confirmText: 'Yes, Block Worker',
-        cancelText: 'Cancel',
-        message: (
-          <div>
-            Are you sure you want to block <strong>"{nameStr}"</strong>?
-            <br />
-            The worker will be prevented from logging in, applying to jobs, and accessing their profile.
-          </div>
-        ),
-        onConfirm: async () => {
-          setConfirmModal(prev => ({ ...prev, loading: true }));
-          try {
-            await AdminApiService.updateUserStatus(userId, 'BLOCKED');
-            showToast('Worker status successfully updated to BLOCKED', 'success');
-            fetchWorkers();
-          } catch (err: any) {
-            showToast(err.message || 'Failed to update status', 'error');
-          } finally {
-            setConfirmModal(prev => ({ ...prev, isOpen: false, loading: false }));
-          }
-        },
-      });
-    } else {
-      setConfirmModal({
-        isOpen: true,
-        title: 'Activate Worker Account?',
-        icon: <ShieldCheck size={28} />,
-        variant: 'success',
-        confirmText: 'Yes, Activate Account',
-        cancelText: 'Cancel',
-        message: (
-          <div>
-            Are you sure you want to activate <strong>"{nameStr}"</strong>?
-            <br />
-            The worker account will be unlocked with full access to apply for jobs.
-          </div>
-        ),
-        onConfirm: async () => {
-          setConfirmModal(prev => ({ ...prev, loading: true }));
-          try {
-            await AdminApiService.updateUserStatus(userId, 'ACTIVE');
-            showToast('Worker status successfully updated to ACTIVE', 'success');
-            fetchWorkers();
-          } catch (err: any) {
-            showToast(err.message || 'Failed to update status', 'error');
-          } finally {
-            setConfirmModal(prev => ({ ...prev, isOpen: false, loading: false }));
-          }
-        },
-      });
-    }
+    reload();
   };
 
   return (
@@ -161,8 +44,8 @@ export const WorkerManagementPage: React.FC = () => {
             <input
               type="text"
               placeholder="Search by name, phone, trade..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
               className="navbar-search-input"
               style={{ width: '100%', paddingLeft: '12px' }}
             />
@@ -183,17 +66,10 @@ export const WorkerManagementPage: React.FC = () => {
 
       {/* Table grid */}
       <div className="admin-card">
-        {loading ? (
-          <div style={{ padding: '40px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            {Array.from({ length: 5 }).map((_, i) => (
-              <div key={i} style={{ height: '35px', background: '#e2e8f0', borderRadius: '4px', animation: 'pulse 1.5s infinite' }}></div>
-            ))}
-          </div>
-        ) : workers.length === 0 ? (
-          <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-secondary)' }}>
-            No candidates registered on the platform.
-          </div>
-        ) : (
+        <ListState
+          loading={loading} error={error} hasData={Boolean(data)} empty={workers.length === 0} onRetry={reload}
+          emptyText={search || status ? 'No workers match these filters.' : 'No workers have registered yet.'}
+        >
           <div className="table-wrapper">
             <table className="admin-table">
               <thead>
@@ -212,7 +88,7 @@ export const WorkerManagementPage: React.FC = () => {
                 {workers.map((worker) => (
                   <tr 
                     key={worker.id}
-                    onClick={() => handleOpenDrawer(worker.id)}
+                    onClick={() => openProfile(worker.id)}
                     style={{ cursor: 'pointer', transition: 'background-color 0.15s ease' }}
                     className="clickable-user-row"
                   >
@@ -231,7 +107,11 @@ export const WorkerManagementPage: React.FC = () => {
                       </strong>
                     </td>
                     <td>{worker.email} <br /><span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{worker.phone || '—'}</span></td>
-                    <td><span className="status-badge" style={{ background: '#e0e4ff', color: '#1a2eb8' }}>{worker.trade_specialization || 'General Labor'}</span></td>
+                    <td>
+                      {worker.trade_specialization
+                        ? <span className="status-badge" style={{ background: '#e0e4ff', color: '#1a2eb8' }}>{worker.trade_specialization}</span>
+                        : '—'}
+                    </td>
                     <td>
                       <span className={`status-badge ${worker.status === 'ACTIVE' ? 'status-active' : worker.status === 'BLOCKED' ? 'status-blocked' : 'status-pending'}`}>
                         {worker.status}
@@ -244,16 +124,14 @@ export const WorkerManagementPage: React.FC = () => {
                           style={{ padding: '4px 8px', fontSize: '11px', background: 'var(--surface)', border: '1px solid var(--border)' }}
                           onClick={(e) => {
                             e.stopPropagation();
-                            const resObj = safeJsonParse(worker.resume, null);
-                            setPreviewResume(resObj);
-                            setPreviewUserId(worker.id);
+                            setPreview({ resume: worker.resume, userId: worker.id });
                           }}
                         >
                           View Resume
                         </button>
                       ) : '—'}
                     </td>
-                    <td>{new Date(worker.created_at).toLocaleDateString()}</td>
+                    <td>{showDate(worker.created_at)}</td>
                     <td style={{ textAlign: 'right' }}>
                       <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
                         <button
@@ -261,18 +139,18 @@ export const WorkerManagementPage: React.FC = () => {
                           style={{ padding: '4px 8px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleOpenDrawer(worker.id);
+                            openProfile(worker.id);
                           }}
                           title="View Profile"
                         >
                           <Eye size={12} /> View
                         </button>
                         {worker.status === 'BLOCKED' ? (
-                          <button className="btn btn-outline" style={{ padding: '4px 8px', fontSize: '11px' }} onClick={(e) => { e.stopPropagation(); handleStatusChange(worker.id, 'ACTIVE', worker.name); }}>
+                          <button className="btn btn-outline" style={{ padding: '4px 8px', fontSize: '11px' }} onClick={(e) => { e.stopPropagation(); changeStatus(worker.id, 'ACTIVE', worker.name); }}>
                             Activate
                           </button>
                         ) : (
-                          <button className="btn btn-outline" style={{ padding: '4px 8px', fontSize: '11px', color: 'var(--danger)' }} onClick={(e) => { e.stopPropagation(); handleStatusChange(worker.id, 'BLOCKED', worker.name); }}>
+                          <button className="btn btn-outline" style={{ padding: '4px 8px', fontSize: '11px', color: 'var(--danger)' }} onClick={(e) => { e.stopPropagation(); changeStatus(worker.id, 'BLOCKED', worker.name); }}>
                             Block
                           </button>
                         )}
@@ -283,78 +161,24 @@ export const WorkerManagementPage: React.FC = () => {
               </tbody>
             </table>
 
-            {/* Pagination Controls */}
-            <div className="table-pagination">
-              <span>Showing {workers.length} of {total} workers</span>
-              <div className="pagination-btn-group">
-                <button className="pagination-btn" onClick={() => setPage(p => Math.max(p - 1, 1))} disabled={page === 1}>
-                  Previous
-                </button>
-                <span style={{ display: 'flex', alignItems: 'center', padding: '0 8px' }}>Page {page} of {Math.ceil(total / limit) || 1}</span>
-                <button className="pagination-btn" onClick={() => setPage(p => p + 1)} disabled={page >= Math.ceil(total / limit)}>
-                  Next
-                </button>
-              </div>
-            </div>
+            <TablePager shown={workers.length} total={data?.total || 0} what="workers" page={page} limit={LIMIT} onPage={setPage} />
           </div>
-        )}
+        </ListState>
       </div>
 
       {/* User Dossier Drawer */}
       <UserDossierDrawer
-        isOpen={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        loading={drawerLoading}
-        userData={selectedWorker}
-        onStatusChange={(userId, newStatus, name) => handleStatusChange(userId, newStatus, name)}
-        onResetPassword={async (userId) => {
-          try {
-            await AdminApiService.resetUserPassword(userId);
-            showToast('Password reset successfully', 'success');
-          } catch (e: any) {
-            showToast(e.message || 'Failed to reset password', 'error');
-          }
-        }}
-        onDeleteUser={async (userId) => {
-          try {
-            await AdminApiService.deleteUser(userId);
-            showToast('User deleted', 'success');
-            setDrawerOpen(false);
-            fetchWorkers();
-          } catch (e: any) {
-            showToast(e.message || 'Failed to delete user', 'error');
-          }
-        }}
-        onViewResume={(resume, userId) => {
-          setPreviewResume(resume);
-          setPreviewUserId(userId);
-        }}
+        isOpen={profileOpen}
+        onClose={closeProfile}
+        loading={profileLoading}
+        userData={profile}
+        onStatusChange={changeStatus}
+        onDeleteUser={deleteAccount}
+        onViewResume={(resume, userId) => setPreview({ resume, userId })}
       />
-      {previewResume && (
-        <ResumePreviewModal
-          resume={previewResume}
-          userId={previewUserId}
-          onClose={() => {
-            setPreviewResume(null);
-            setPreviewUserId('');
-          }}
-        />
-      )}
+      {preview && <ResumePreviewModal resume={preview.resume} userId={preview.userId} onClose={() => setPreview(null)} />}
 
-      {/* In-Screen Professional Confirmation Modal */}
-      <AdminConfirmationModal
-        isOpen={confirmModal.isOpen}
-        title={confirmModal.title}
-        message={confirmModal.message}
-        confirmText={confirmModal.confirmText}
-        cancelText={confirmModal.cancelText}
-        variant={confirmModal.variant}
-        icon={confirmModal.icon}
-        loading={confirmModal.loading}
-        showCancel={confirmModal.showCancel}
-        onConfirm={confirmModal.onConfirm}
-        onCancel={() => setConfirmModal(prev => ({ ...prev, isOpen: false }))}
-      />
+      {dialog}
     </div>
   );
 };
