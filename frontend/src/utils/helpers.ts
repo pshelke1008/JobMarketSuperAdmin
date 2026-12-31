@@ -112,31 +112,33 @@ export const escapeHtml = (str: string): string => {
   return div.innerHTML;
 };
 
-export const openBase64InNewTab = (base64Data: string, mimeType: string, fileName: string) => {
+/** A link we can safely open from text someone else typed, or null. Only http and https are allowed. */
+export const safeWebLink = (value?: string | null): string | null => {
+  const text = String(value || '').trim();
+  if (!text) return null;
   try {
-    const base64Parts = base64Data.split(',');
-    const base64WithoutHeader = base64Parts.length > 1 ? base64Parts[1] : base64Data;
-    const actualMimeType = base64Parts.length > 1 ? base64Parts[0].split(';')[0].split(':')[1] : mimeType;
-
-    const byteCharacters = atob(base64WithoutHeader);
-    const byteNumbers = new Array(byteCharacters.length);
-    for (let i = 0; i < byteCharacters.length; i++) {
-      byteNumbers[i] = byteCharacters.charCodeAt(i);
-    }
-    const byteArray = new Uint8Array(byteNumbers);
-    const blob = new Blob([byteArray], { type: actualMimeType });
-    const blobUrl = URL.createObjectURL(blob);
-    
-    const win = window.open(blobUrl, '_blank');
-    if (!win) {
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = fileName;
-      a.click();
-    }
-  } catch (err) {
-    console.error('Error opening base64 document:', err);
+    const url = new URL(/^[a-z][a-z\d+.-]*:/i.test(text) ? text : `https://${text}`);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
+  } catch {
+    return null;
   }
+};
+
+/** Opens a window with one picture and prints it. The title is a file name someone uploaded, so it is set as text. */
+export const printImage = (imageUrl: string, title: string) => {
+  const printWindow = window.open('', '_blank');
+  if (!printWindow) return;
+  const page = printWindow.document;
+  page.title = title;
+  page.body.style.cssText = 'margin: 0; display: flex; align-items: center; justify-content: center; height: 100vh; background: #fff;';
+  const image = page.createElement('img');
+  image.style.cssText = 'max-width: 100%; max-height: 100%; object-fit: contain;';
+  image.addEventListener('load', () => {
+    printWindow.print();
+    printWindow.close();
+  });
+  image.src = imageUrl;
+  page.body.append(image);
 };
 
 /**

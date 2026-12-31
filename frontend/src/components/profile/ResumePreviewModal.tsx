@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Resume } from '../../types';
 import { apiFetch } from '../../utils/api';
+import { printImage } from '../../utils/helpers';
 import { 
   FileText, 
   ExternalLink, 
@@ -94,7 +95,8 @@ export const ResumePreviewModal: React.FC<ResumePreviewModalProps> = ({ resume, 
       );
 
       if (urlStr.startsWith('data:')) {
-        const mime = isImg ? (resume.type || 'image/jpeg') : 'application/pdf';
+        // An SVG opened on its own can run scripts, so it is never given that type
+        const mime = isImg ? (resume.type && !resume.type.includes('svg') ? resume.type : 'image/jpeg') : 'application/pdf';
         const blobUrl = convertBase64ToBlobUrl(urlStr, mime);
         if (isMounted) {
           setObjectUrl(blobUrl);
@@ -232,24 +234,7 @@ export const ResumePreviewModal: React.FC<ResumePreviewModalProps> = ({ resume, 
 
   const handlePrint = () => {
     if (isImage) {
-      const printWindow = window.open('', '_blank');
-      if (printWindow) {
-        printWindow.document.write(`
-          <html>
-            <head>
-              <title>${resume.name || 'Resume Document'}</title>
-              <style>
-                body { margin: 0; display: flex; align-items: center; justify-content: center; height: 100vh; background: #fff; }
-                img { max-width: 100%; max-height: 100%; object-fit: contain; }
-              </style>
-            </head>
-            <body>
-              <img src="${objectUrl || rawUrl}" onload="window.print();window.close();" />
-            </body>
-          </html>
-        `);
-        printWindow.document.close();
-      }
+      printImage(objectUrl || rawUrl, resume.name || 'Resume Document');
     } else {
       if (objectUrl) {
         const printWindow = window.open(objectUrl, '_blank');

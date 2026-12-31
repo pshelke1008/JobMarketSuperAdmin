@@ -3,6 +3,7 @@ import { AdminApiService } from '../services/adminApi';
 import { useToast } from '../../../hooks/useToast';
 import { Upload, Trash2, Image as ImageIcon, CheckCircle, RefreshCw, AlertTriangle, X, RotateCcw, ShieldCheck, Zap } from 'lucide-react';
 import { compressImageIfNecessary } from '../../../utils/uploadToCloudinary';
+import { ActiveSessionsCard } from '../components/ActiveSessionsCard';
 import { AdminConfirmationModal } from '../components/AdminConfirmationModal';
 
 export const SettingsPage: React.FC = () => {
@@ -530,6 +531,8 @@ export const SettingsPage: React.FC = () => {
 
         </form>
       </div>
+
+      <ActiveSessionsCard />
 
       {/* 1. GitHub-Style Type-to-Confirm Modal for ENABLING Maintenance Mode */}
       {showEnableMaintenanceModal && (

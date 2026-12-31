@@ -37,13 +37,17 @@ npm run dev
 npm run build
 ```
 
-### Environment Variables
+### Settings
 
-Create a `.env` file in `frontend/`:
+None. The site calls `/api` on its own address: the dev server and CloudFront both send
+that to the main backend. `npm run typecheck` checks the types; the build does not.
 
-```env
-VITE_API_URL=https://your-backend-url.com
-```
+### Sign-in
+
+The short-lived access token is kept in memory, and the 7-day sign-in lives in an
+HttpOnly cookie that page scripts cannot read. CloudFront also sends a strict
+Content-Security-Policy, so a new outside script, frame or API address has to be added
+to `terraform-greatkaam/cloudfront.tf` before it works on the live site.
 
 ---
 

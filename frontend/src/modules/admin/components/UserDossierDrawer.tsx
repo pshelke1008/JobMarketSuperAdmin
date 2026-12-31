@@ -32,7 +32,7 @@ import {
   Globe,
   Layers
 } from 'lucide-react';
-import { getInitials, formatSalaryRange } from '../../../utils/helpers';
+import { getInitials, formatSalaryRange, safeWebLink } from '../../../utils/helpers';
 
 export type DossierTab = 'overview' | 'activity' | 'applications' | 'saved_jobs' | 'support_tickets';
 
@@ -874,9 +874,9 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                           <span style={{ color: '#64748B', display: 'block', fontSize: '11px' }}>
                             WEBSITE
                           </span>
-                          {profile.website ? (
+                          {safeWebLink(profile.website) ? (
                             <a
-                              href={profile.website}
+                              href={safeWebLink(profile.website)!}
                               target="_blank"
                               rel="noreferrer"
                               style={{ color: '#1B4FDF', textDecoration: 'none' }}
@@ -884,7 +884,7 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                               {profile.website}
                             </a>
                           ) : (
-                            'None'
+                            profile.website || 'None'
                           )}
                         </div>
                       </div>

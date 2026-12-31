@@ -3,6 +3,7 @@ import { Outlet, useNavigate, useLocation, Link, Navigate } from 'react-router-d
 import { useAuth } from '../../../hooks/useAuth';
 import { useToast } from '../../../hooks/useToast';
 import { apiFetch } from '../../../utils/api';
+import { hasSession } from '../../../utils/session';
 import { isAdminRole } from '../../../types';
 import '../styles/admin.css';
 
@@ -95,8 +96,8 @@ export const AdminLayout: React.FC = () => {
     };
   }, [currentUser?.id]);
 
-  const token = localStorage.getItem('accessToken');
-  if (!token) {
+  const signedIn = hasSession();
+  if (!signedIn) {
     return <Navigate to="/admin/login" replace />;
   }
 

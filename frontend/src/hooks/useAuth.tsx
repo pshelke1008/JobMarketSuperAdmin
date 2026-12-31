@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
-import { apiFetch } from '../utils/api';
+import { apiFetch, watchSession } from '../utils/api';
+import { endSession, hasSession, startSession } from '../utils/session';
 import { User, UserRole, isAdminRole } from '../types';
 
 interface LoginResult {
@@ -33,8 +34,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   const syncUser = useCallback(async () => {
-    const token = localStorage.getItem('accessToken');
-    if (!token) {
+    if (!hasSession()) {
       setCurrentUser(null);
       setIsLoading(false);
       return;
@@ -75,8 +75,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       localStorage.removeItem('superadmin_user');
     };
     window.addEventListener('auth:logout', handleAuthLogout);
-    return () => window.removeEventListener('auth:logout', handleAuthLogout);
+    window.addEventListener('auth:changed', syncUser);
+    return () => {
+      window.removeEventListener('auth:logout', handleAuthLogout);
+      window.removeEventListener('auth:changed', syncUser);
+    };
   }, [syncUser]);
+
+  useEffect(() => watchSession(), []);
 
   const signIn = useCallback(async (path: string, body: object): Promise<LoginResult> => {
     try {
@@ -94,7 +100,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return { success: false, mfaToken: data.data.mfaToken };
       }
 
-      const { accessToken, refreshToken, sessionId, user: apiUser } = data.data;
+      const { accessToken, user: apiUser } = data.data;
 
       // The main backend signs in every kind of account, so other accounts are turned away here.
       // This is only for a clear message: the server refuses them on every admin address.
@@ -106,11 +112,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return { success: false, error: 'This account does not have access to the admin panel.' };
       }
 
-      localStorage.setItem('accessToken', accessToken);
-      localStorage.setItem('refreshToken', refreshToken);
-      if (sessionId) {
-        localStorage.setItem('sessionId', sessionId);
-      }
+      startSession(data.data);
 
       const user: User = {
         id: apiUser.id,
@@ -142,15 +144,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   );
 
   const logout = useCallback(() => {
-    // Started before the token is cleared, so the server can end the session too
-    apiFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => {});
+    apiFetch('/api/v1/auth/logout', { method: 'POST', keepalive: true }).catch(() => {});
 
-    localStorage.removeItem('accessToken');
-    localStorage.removeItem('refreshToken');
-    localStorage.removeItem('sessionId');
-    localStorage.removeItem('superadmin_user');
-    setCurrentUser(null);
-    window.dispatchEvent(new Event('auth:logout'));
+    endSession();
   }, []);
 
   return (

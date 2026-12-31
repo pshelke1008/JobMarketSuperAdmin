@@ -1,131 +1,57 @@
-interface RefreshResponse {
-  success: boolean;
-  data: {
-    accessToken: string;
-    refreshToken: string;
-    sessionId: string;
-  };
-}
+import { AUTH_CLIENT_HEADER, endSession, getAccessToken, hasSession, renewAccessToken } from './session';
 
-let activeRefreshPromise: Promise<string | null> | null = null;
+const NETWORK_ERROR = 'Network error: Unable to connect to backend server. Please check network connection.';
 
-export const getApiBaseUrl = (): string => {
-  if (typeof import.meta.env.VITE_API_URL === 'string' && import.meta.env.VITE_API_URL.trim() !== '') {
-    return import.meta.env.VITE_API_URL.replace(/\/$/, '');
+/** Tries once more after a moment, in case the server was restarting. Only for reading: a repeated change could happen twice. */
+const send = async (url: string, options: RequestInit): Promise<Response> => {
+  try {
+    return await fetch(url, options);
+  } catch (error: any) {
+    if (options.signal?.aborted || error?.name === 'AbortError') throw error;
+    if ((options.method || 'GET').toUpperCase() !== 'GET') throw new Error(NETWORK_ERROR);
   }
-  // On CloudFront or any deployed domain, relative calls /api/* route through CloudFront to ALB
-  return '';
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  try {
+    return await fetch(url, options);
+  } catch (error: any) {
+    if (options.signal?.aborted || error?.name === 'AbortError') throw error;
+    throw new Error(NETWORK_ERROR);
+  }
 };
 
+const isAuthUrl = (url: string): boolean => url.startsWith('/api/v1/auth/');
+/** These start or end a login, so an old one must not get in the way. */
+const isSignInOrOut = (url: string): boolean => /^\/api\/v1\/auth\/(login|signup|google|verify-otp|2fa\/verify-login|logout)(\?|$)/.test(url);
+
+/** Calls the API on this site's own address. Callers pass paths such as /api/v1/admin/users. */
 export async function apiFetch(url: string, options: RequestInit = {}): Promise<Response> {
-  const headers = (options.headers as Record<string, string>) || {};
-  let token = localStorage.getItem('accessToken');
-
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
+  const headers = new Headers(options.headers);
+  if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
   }
-  
-  const sessionId = localStorage.getItem('sessionId');
-  if (sessionId) {
-    headers['x-session-id'] = sessionId;
+  if (isAuthUrl(url)) {
+    Object.entries(AUTH_CLIENT_HEADER).forEach(([name, value]) => headers.set(name, value));
   }
+  if (isSignInOrOut(url)) return send(url, { ...options, headers });
 
+  const token = await getAccessToken().catch(() => null);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  let response = await send(url, { ...options, headers });
 
-
-  // Set content-type to application/json by default unless it's FormData (for file uploads)
-  if (!(options.body instanceof FormData) && !headers['Content-Type']) {
-    headers['Content-Type'] = 'application/json';
-  }
-  
-  options.headers = headers;
-
-  const baseUrl = getApiBaseUrl();
-  const targetUrl = url.startsWith('/') && baseUrl ? `${baseUrl}${url}` : url;
-  
-  let response: Response;
-  try {
-    response = await fetch(targetUrl, options);
-  } catch (netErr: any) {
-    // Retry once after 1.5s for transient deployment restarts
-    try {
-      await new Promise((res) => setTimeout(res, 1500));
-      response = await fetch(targetUrl, options);
-    } catch (retryErr: any) {
-      console.error(`API fetch network error [${options.method || 'GET'} ${targetUrl}]:`, retryErr);
-      throw new Error('Network error: Unable to connect to backend server. Please check network connection.');
-    }
-  }
-
-  // If token is invalid or expired (401 Unauthorized), try to refresh it
   if (response.status === 401) {
-    if (url.includes('/api/v1/auth/refresh')) {
+    if (!hasSession()) {
+      endSession();
       return response;
     }
-
-    const refreshToken = localStorage.getItem('refreshToken');
-    const sessionId = localStorage.getItem('sessionId');
-
-    if (refreshToken && sessionId) {
-      try {
-        let newAccessToken: string | null = null;
-
-        if (!activeRefreshPromise) {
-          activeRefreshPromise = (async () => {
-            try {
-              const refreshUrl = `${baseUrl}/api/v1/auth/refresh`;
-              const refreshResponse = await fetch(refreshUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ refreshToken, sessionId }),
-              });
-
-              if (refreshResponse.ok) {
-                const refreshData: RefreshResponse = await refreshResponse.json();
-                const { accessToken, refreshToken: newRefreshToken, sessionId: newSessionId } = refreshData.data;
-
-                localStorage.setItem('accessToken', accessToken);
-                localStorage.setItem('refreshToken', newRefreshToken);
-                localStorage.setItem('sessionId', newSessionId);
-
-                return accessToken;
-              } else {
-                clearSession();
-                return null;
-              }
-            } catch (err) {
-              clearSession();
-              return null;
-            } finally {
-              activeRefreshPromise = null;
-            }
-          })();
-        }
-
-        newAccessToken = await activeRefreshPromise;
-
-        if (newAccessToken) {
-          // Retry the original request with the new access token
-          headers['Authorization'] = `Bearer ${newAccessToken}`;
-          options.headers = headers;
-          
-          response = await fetch(targetUrl, options);
-        }
-      } catch (err) {
-        // Network error during refresh - keep session intact
-        console.warn('Network error during silent refresh:', err);
-      }
+    // Without a token the renewal above has just failed, so asking again would not help
+    const renewed = token ? await renewAccessToken().catch(() => null) : null;
+    if (renewed) {
+      headers.set('Authorization', `Bearer ${renewed}`);
+      response = await send(url, { ...options, headers });
     }
   }
 
   return response;
-}
-
-function clearSession() {
-  localStorage.removeItem('accessToken');
-  localStorage.removeItem('refreshToken');
-  localStorage.removeItem('sessionId');
-  // Dispatch a custom logout event so hooks/store can capture it and redirect
-  window.dispatchEvent(new Event('auth:logout'));
 }
 
 export async function safeParseJson<T = any>(res: Response): Promise<{ ok: boolean; status: number; data: T }> {
@@ -145,3 +71,22 @@ export async function safeParseJson<T = any>(res: Response): Promise<{ ok: boole
   };
 }
 
+const SESSION_CHECK_MS = 15_000;
+
+/**
+ * Notices when this browser was logged out from another device, so an open page doesn't keep looking
+ * signed in. The server refuses the session from the first moment; apiFetch then ends it here.
+ */
+export function watchSession(): () => void {
+  const check = () => {
+    if (document.visibilityState === 'visible' && hasSession()) apiFetch('/api/v1/auth/session').catch(() => {});
+  };
+  const timer = setInterval(check, SESSION_CHECK_MS);
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('focus', check);
+  return () => {
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', check);
+    window.removeEventListener('focus', check);
+  };
+}
