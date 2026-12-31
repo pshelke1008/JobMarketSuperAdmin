@@ -1,10 +1,22 @@
 import { SupportRepository, SupportTicket, SupportMessage, InAppNotification } from '../repositories/SupportRepository';
 import { S3Util } from '../../../utils/s3';
+import { supportFolderFor } from '../../../utils/fileOwnership';
 import { EmailService } from '../../auth/services/EmailService';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../../../errors/AppError';
 import { logger } from '../../../utils/logger';
+import { isAdminRole } from '../../../utils/roles';
 
 import { pool } from '../../../config/database/pool';
+
+/** Attachments must be uploaded as file data. A link could point at a file that belongs to someone else. */
+const requireFileData = (attachment: unknown): void => {
+  if (typeof attachment !== 'string' || !/^data:[^,]*;base64,/i.test(attachment)) {
+    throw new BadRequestError('Upload an attachment file instead of providing a link.');
+  }
+};
+
+const signAttachment = (attachment: string | null, ticketUserId: string | null): Promise<string | null> =>
+  S3Util.getOwnedDownloadUrl(attachment, { kind: 'supportTicket', userId: ticketUserId });
 
 export class SupportService {
   static async createTicket(ticketData: {
@@ -23,22 +35,6 @@ export class SupportService {
     browser?: string | null;
     device?: string | null;
   }): Promise<SupportTicket> {
-    let attachmentUrl: string | null = null;
-    
-    if (ticketData.attachmentBase64) {
-      try {
-        const folder = 'support';
-        const timestamp = Date.now();
-        const cleanName = ticketData.attachmentName ? ticketData.attachmentName.replace(/[^a-zA-Z0-9]/g, '_') : 'file';
-        const customKey = `ticket_${timestamp}_${cleanName}`.substring(0, 100);
-        
-        attachmentUrl = await S3Util.uploadFile(ticketData.attachmentBase64, folder, customKey);
-      } catch (err: any) {
-        logger.error('Failed to upload ticket attachment to S3:', err);
-        throw new BadRequestError(`Failed to save attachment: ${err.message}`);
-      }
-    }
-
     // Verify user_id is a valid UUID and exists in DB
     let validUserId: string | null = null;
     if (ticketData.user_id && typeof ticketData.user_id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ticketData.user_id)) {
@@ -49,6 +45,23 @@ export class SupportService {
         }
       } catch (_) {
         validUserId = null;
+      }
+    }
+
+    let attachmentUrl: string | null = null;
+
+    if (ticketData.attachmentBase64) {
+      requireFileData(ticketData.attachmentBase64);
+      try {
+        const folder = supportFolderFor(validUserId);
+        const timestamp = Date.now();
+        const cleanName = ticketData.attachmentName ? ticketData.attachmentName.replace(/[^a-zA-Z0-9]/g, '_') : 'file';
+        const customKey = `ticket_${timestamp}_${cleanName}`.substring(0, 100);
+        
+        attachmentUrl = await S3Util.uploadFile(ticketData.attachmentBase64, folder, customKey);
+      } catch (err: any) {
+        logger.error('Failed to upload ticket attachment to S3:', err);
+        throw new BadRequestError(`Failed to save attachment: ${err.message}`);
       }
     }
 
@@ -101,11 +114,18 @@ export class SupportService {
       }
     }
 
+    if (ticket.attachment) {
+      ticket.attachment = await signAttachment(ticket.attachment, ticket.user_id);
+    }
     return ticket;
   }
 
   static async getTicketsForUser(userId: string): Promise<SupportTicket[]> {
-    return SupportRepository.findByUserId(userId);
+    const tickets = await SupportRepository.findByUserId(userId);
+    return Promise.all(tickets.map(async (ticket) => ({
+      ...ticket,
+      attachment: await signAttachment(ticket.attachment, ticket.user_id)
+    })));
   }
 
   static async getTicketDetails(id: string, userId: string, role: string): Promise<{ ticket: SupportTicket; messages: SupportMessage[] }> {
@@ -113,25 +133,24 @@ export class SupportService {
     if (!ticket) throw new NotFoundError('Support ticket not found');
 
     // Authorization check
-    if (role !== 'admin' && ticket.user_id !== userId) {
+    if (!isAdminRole(role) && ticket.user_id !== userId) {
       throw new ForbiddenError('You do not have access to view this ticket');
     }
 
-    const [messages, ticketAttachment] = await Promise.all([
-      SupportRepository.findMessagesByTicketId(id),
-      ticket.attachment ? S3Util.getSignedDownloadUrl(ticket.attachment) : Promise.resolve(ticket.attachment)
-    ]);
+    const messages = await Promise.all(
+      (await SupportRepository.findMessagesByTicketId(id)).map(async (message) => ({
+        ...message,
+        attachment: await signAttachment(message.attachment, ticket.user_id)
+      }))
+    );
+    if (ticket.attachment) {
+      ticket.attachment = await signAttachment(ticket.attachment, ticket.user_id);
+    }
     
     // Mark messages as read/seen
     await SupportRepository.markMessagesAsSeen(id, userId);
 
-    const ticketWithSignedAttachment = { ...ticket, attachment: ticketAttachment };
-    const messagesWithSignedAttachments = await Promise.all(messages.map(async message => ({
-      ...message,
-      attachment: message.attachment ? await S3Util.getSignedDownloadUrl(message.attachment) : null
-    })));
-
-    return { ticket: ticketWithSignedAttachment, messages: messagesWithSignedAttachments };
+    return { ticket, messages };
   }
 
   static async addMessage(
@@ -146,26 +165,23 @@ export class SupportService {
     if (!ticket) throw new NotFoundError('Support ticket not found');
 
     // Authorization check
-    if (role !== 'admin' && ticket.user_id !== senderId) {
+    if (!isAdminRole(role) && ticket.user_id !== senderId) {
       throw new ForbiddenError('You do not have access to reply to this ticket');
     }
 
     let attachmentUrl: string | null = null;
     if (attachmentBase64) {
-      if (typeof attachmentBase64 === 'string' && (attachmentBase64.startsWith('http://') || attachmentBase64.startsWith('https://'))) {
+      requireFileData(attachmentBase64);
+      try {
+        const timestamp = Date.now();
+        const cleanName = attachmentName ? attachmentName.replace(/[^a-zA-Z0-9]/g, '_') : 'reply_file';
+        const customKey = `reply_${timestamp}_${cleanName}`.substring(0, 100);
+
+        attachmentUrl = await S3Util.uploadFile(attachmentBase64, supportFolderFor(ticket.user_id), customKey);
+      } catch (err: any) {
+        if (err instanceof BadRequestError) throw err;
+        logger.warn('Failed to upload reply attachment to S3, storing fallback:', err);
         attachmentUrl = attachmentBase64;
-      } else {
-        try {
-          const folder = 'support';
-          const timestamp = Date.now();
-          const cleanName = attachmentName ? attachmentName.replace(/[^a-zA-Z0-9]/g, '_') : 'reply_file';
-          const customKey = `reply_${timestamp}_${cleanName}`.substring(0, 100);
-          
-          attachmentUrl = await S3Util.uploadFile(attachmentBase64, folder, customKey);
-        } catch (err: any) {
-          logger.warn('Failed to upload reply attachment to S3, storing fallback:', err);
-          attachmentUrl = attachmentBase64;
-        }
       }
     }
 
@@ -178,7 +194,7 @@ export class SupportService {
 
     // Update ticket status
     let nextStatus = ticket.status;
-    if (role === 'admin') {
+    if (isAdminRole(role)) {
       nextStatus = 'waiting_for_user';
     } else {
       nextStatus = 'in_progress';
@@ -187,7 +203,7 @@ export class SupportService {
     await SupportRepository.updateTicket(ticketId, { status: nextStatus });
 
     // Send in-app notification if Admin replied (no email)
-    if (role === 'admin' && ticket.user_id) {
+    if (isAdminRole(role) && ticket.user_id) {
       try {
         await SupportRepository.createNotification({
           user_id: ticket.user_id,
@@ -200,6 +216,9 @@ export class SupportService {
       }
     }
 
+    if (message.attachment) {
+      message.attachment = await signAttachment(message.attachment, ticket.user_id);
+    }
     return message;
   }
 

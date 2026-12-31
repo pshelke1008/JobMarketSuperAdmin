@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { isAdminRole } from '../../../types';
 import {
   Activity,
   FileText,
@@ -204,13 +205,13 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                     padding: '2px 8px',
                     borderRadius: 0,
                     backgroundColor:
-                      profile.role === 'admin'
+                      isAdminRole(profile.role)
                         ? '#EFF6FF'
                         : profile.role === 'employer'
                         ? '#FEF3C7'
                         : '#ECFDF5',
                     color:
-                      profile.role === 'admin'
+                      isAdminRole(profile.role)
                         ? '#1B4FDF'
                         : profile.role === 'employer'
                         ? '#B45309'

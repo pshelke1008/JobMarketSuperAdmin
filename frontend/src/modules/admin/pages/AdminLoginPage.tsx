@@ -1,23 +1,25 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../../../hooks/useAuth';
+import { isAdminRole } from '../../../types';
 import { useToast } from '../../../hooks/useToast';
 import '../../admin/styles/admin.css';
 
 export const AdminLoginPage: React.FC = () => {
   const navigate = useNavigate();
-  const { login, currentUser } = useAuth();
+  const { login, verifyLoginCode, currentUser } = useAuth();
   const { showToast } = useToast();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [mfaToken, setMfaToken] = useState('');
+  const [otpCode, setOtpCode] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
   useEffect(() => {
     if (currentUser) {
-      const role = (currentUser.role || '').toLowerCase().trim();
-      if (role === 'admin') {
+      if (isAdminRole(currentUser.role)) {
         navigate('/admin/dashboard');
       }
       // If candidate or employer is logged in, do NOT redirect away from /admin/login so they can log in as Admin
@@ -33,10 +35,13 @@ export const AdminLoginPage: React.FC = () => {
 
     setIsLoading(true);
     try {
-      const result = await login(email, password, 'admin');
+      const result = mfaToken ? await verifyLoginCode(mfaToken, otpCode) : await login(email, password);
       if (result.success) {
         showToast('Access Granted. Welcome to the Admin Control Panel.', 'success');
         navigate('/admin/dashboard');
+      } else if (result.mfaToken) {
+        setMfaToken(result.mfaToken);
+        showToast('We emailed you a 6-digit code. Enter it to finish signing in.', 'info');
       } else {
         showToast(result.error || 'Invalid credentials or access denied.', 'error');
       }
@@ -53,7 +58,7 @@ export const AdminLoginPage: React.FC = () => {
         
         <div style={{ textAlign: 'center', marginBottom: '24px' }}>
           <div style={{ display: 'inline-flex', background: 'var(--primary)', color: 'white', fontWeight: 'bold', width: '48px', height: '48px', borderRadius: '8px', alignItems: 'center', justifyContent: 'center', fontSize: '24px', marginBottom: '12px', boxShadow: 'var(--shadow-glow)' }}>
-            JM
+            GK
           </div>
           <h2 style={{ fontSize: '24px', fontWeight: '800', color: 'var(--text-primary)' }}>Admin Control Panel</h2>
           <p style={{ color: 'var(--text-secondary)', fontSize: '13px', marginTop: '4px' }}>Authorized personnel access only</p>
@@ -62,6 +67,31 @@ export const AdminLoginPage: React.FC = () => {
 
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          {mfaToken ? (
+          <div className="form-group">
+            <label className="form-label" style={{ fontSize: '12px', fontWeight: '600' }}>6-digit code from your email</label>
+            <input
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              className="form-input"
+              style={{ background: 'var(--border-light)', padding: '10px 14px' }}
+              value={otpCode}
+              onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
+              autoFocus
+              required
+            />
+            <button
+              type="button"
+              onClick={() => { setMfaToken(''); setOtpCode(''); }}
+              style={{ marginTop: '8px', cursor: 'pointer', color: 'var(--primary)', fontSize: '12px' }}
+            >
+              Start again
+            </button>
+          </div>
+          ) : (
+          <>
           <div className="form-group">
             <label className="form-label" style={{ fontSize: '12px', fontWeight: '600' }}>Admin Email</label>
             <input
@@ -96,6 +126,8 @@ export const AdminLoginPage: React.FC = () => {
               </button>
             </div>
           </div>
+          </>
+          )}
 
           <button
             type="submit"
@@ -103,7 +135,7 @@ export const AdminLoginPage: React.FC = () => {
             style={{ width: '100%', padding: '12px', marginTop: '8px', background: 'var(--gradient-accent)' }}
             disabled={isLoading}
           >
-            {isLoading ? 'Authenticating...' : 'Secure Login'}
+            {isLoading ? 'Authenticating...' : mfaToken ? 'Verify code' : 'Secure Login'}
           </button>
         </form>
 

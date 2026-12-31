@@ -4,10 +4,11 @@ import { UserRepository } from '../repositories/UserRepository';
 import { SessionRepository } from '../repositories/SessionRepository';
 import { AuditRepository } from '../repositories/AuditRepository';
 import { generateTokens } from '../../../utils/jwt';
-import { BadRequestError, NotFoundError } from '../../../errors/AppError';
+import { BadRequestError, NotFoundError, ForbiddenError } from '../../../errors/AppError';
 import { logger } from '../../../utils/logger';
 import { sanitizeUserForResponse } from '../controllers/AuthController';
-import { OtpStore } from '../../../utils/redisCache';
+import { isAdminRole } from '../../../utils/roles';
+import { OneTimeCode } from './OneTimeCode';
 
 export class Verify2FALoginService {
   static async execute(mfaToken: string, otpCode: string, ipAddress?: string, userAgent?: string) {
@@ -15,29 +16,53 @@ export class Verify2FALoginService {
       throw new BadRequestError('MFA token and 2FA OTP code are required');
     }
 
-    const redisKey = `2fa:OTP:${mfaToken.trim()}`;
-    const payloadStr = await OtpStore.get(redisKey);
+    const redisKey = `2fa:OTP:${String(mfaToken).trim()}`;
+    const check = await OneTimeCode.check(redisKey, otpCode);
 
-    if (!payloadStr) {
+    if (check.status === 'expired') {
       throw new BadRequestError('2FA session has expired or is invalid. Please log in again.');
     }
 
-    const payload = JSON.parse(String(payloadStr));
-
-    if (payload.attempts >= 5) {
-      await OtpStore.del(redisKey);
+    if (check.status === 'locked') {
       throw new BadRequestError('Maximum 2FA verification attempts reached. Please log in again.');
     }
 
-    if (payload.otp !== otpCode.trim()) {
-      payload.attempts += 1;
-      await OtpStore.setEx(redisKey, 600, JSON.stringify(payload));
+    if (check.status !== 'valid') {
       throw new BadRequestError('Invalid 6-digit 2FA security code');
     }
 
-    const user = await UserRepository.findById(payload.userId);
-    if (!user) {
+    const { payload } = check;
+    // Status and role are read fresh, so a block made since the login started applies here.
+    const account = await UserRepository.findCredentials(payload.userId);
+    const profile = await UserRepository.findById(payload.userId);
+    if (!account || !profile) {
       throw new NotFoundError('User account not found');
+    }
+    const user = { ...profile, status: account.status, role: account.role };
+
+    if (!isAdminRole(user.role)) {
+      await OneTimeCode.discard(redisKey);
+      throw new ForbiddenError('This account does not have access to the admin panel.', 'ADMIN_REQUIRED');
+    }
+
+    if (user.status === 'BLOCKED') {
+      await OneTimeCode.discard(redisKey);
+      throw new ForbiddenError(
+        'Your account has been suspended by the platform administrator. If you believe this is an error, please contact our support team at support@greatkaam.com',
+        'ACCOUNT_BLOCKED'
+      );
+    }
+
+    if (user.status === 'INACTIVE') {
+      await OneTimeCode.discard(redisKey);
+      throw new ForbiddenError(
+        'Your account is currently inactive. Please verify your email address to activate your account, or contact support if you need assistance.',
+        'ACCOUNT_INACTIVE'
+      );
+    }
+
+    if (!await OneTimeCode.use(redisKey)) {
+      throw new BadRequestError('This 2FA code has already been used. Please log in again.');
     }
 
     const client = await pool.connect();
@@ -73,9 +98,6 @@ export class Verify2FALoginService {
       );
 
       await client.query('COMMIT');
-
-      // Clean up OtpStore
-      await OtpStore.del(redisKey);
 
       return {
         accessToken,

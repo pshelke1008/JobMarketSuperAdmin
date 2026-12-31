@@ -124,10 +124,7 @@ export class AdvertisementService {
 
     const payload = { ...data };
     if (payload.banner_image && payload.banner_image.startsWith('data:image/')) {
-      if (existing.banner_image && existing.banner_image.startsWith('http')) {
-        const oldKey = S3Util.extractKey(existing.banner_image);
-        if (oldKey) await S3Util.deleteImage(oldKey).catch(() => {});
-      }
+      await S3Util.deleteOwnedFile(existing.banner_image, { kind: 'adBanner', userId: employerId });
       const customKey = `banner_${employerId}_${Date.now()}`;
       payload.banner_image = await S3Util.uploadImage(payload.banner_image, 'static', customKey);
     }

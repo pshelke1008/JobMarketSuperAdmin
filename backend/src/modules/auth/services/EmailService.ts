@@ -1,6 +1,8 @@
 import nodemailer from 'nodemailer';
 import { env } from '../../../config/env';
 import { logger } from '../../../utils/logger';
+import { SafeHtml, html, linkHtml, multilineHtml } from '../../../utils/htmlTemplate';
+import { getApplicationStatusCopy } from '../../jobs/utils/applicationStatusCopy';
 
 export class EmailService {
   /**
@@ -18,16 +20,20 @@ export class EmailService {
    * Central Multi-Tier Robust Email Dispatcher
    * 1. Nodemailer (SMTP / Gmail App Password) if SMTP credentials configured in env
    * 2. Brevo Transactional REST API if BREVO_API_KEY is configured
-   * 3. Fallback Logging (Logs full email & OTP details to console & returns true so user flow never breaks)
+   * 3. Return failure if no configured provider successfully delivers the email
    */
   private static async dispatchEmail(
     toEmail: string,
     toName: string,
     subject: string,
-    htmlContent: string
+    htmlContent: SafeHtml
   ): Promise<boolean> {
-    const senderEmail = process.env.SENDER_EMAIL || process.env.SMTP_USER || process.env.GMAIL_USER || 'yogeshdand04@gmail.com';
-    const senderName = process.env.SENDER_NAME || 'CSN-JobMarket';
+    const senderEmail = process.env.SENDER_EMAIL || process.env.SMTP_USER || process.env.GMAIL_USER;
+    const senderName = process.env.SENDER_NAME || 'GreatKaam';
+    if (!senderEmail) {
+      logger.error('[EmailService] Email sender is not configured');
+      return false;
+    }
 
     const apiKey = env.BREVO_API_KEY || process.env.BREVO_API_KEY || '';
     const smtpPass = process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || (apiKey.startsWith('xsmtpsib-') ? apiKey : '');
@@ -45,23 +51,23 @@ export class EmailService {
             'api-key': apiKey,
             'content-type': 'application/json',
           },
+          signal: AbortSignal.timeout(10_000),
           body: JSON.stringify({
             sender: { name: senderName, email: senderEmail },
             to: [{ email: toEmail, name: toName || toEmail }],
             subject: subject,
-            htmlContent: htmlContent,
+            htmlContent: htmlContent.toString(),
           }),
         });
 
         if (res.ok) {
-          logger.info(`[EmailService] ⚡ Email delivered to ${toEmail} via Brevo API`);
+          logger.info('[EmailService] Email delivered via Brevo API');
           return true;
         } else {
-          const errorData = await res.json().catch(() => ({}));
-          logger.warn(`[EmailService] Brevo API notice (${res.status}): ${JSON.stringify(errorData)}`);
+          logger.warn(`[EmailService] Brevo API delivery failed (${res.status})`);
         }
       } catch (brevoErr: any) {
-        logger.warn(`[EmailService] Brevo API Exception for ${toEmail}: ${brevoErr.message || brevoErr}`);
+        logger.warn(`[EmailService] Brevo API delivery failed: ${brevoErr.message || brevoErr}`);
       }
     }
 
@@ -80,34 +86,33 @@ export class EmailService {
               host: smtpHost,
               port: Number(process.env.SMTP_PORT) || 587,
               secure: process.env.SMTP_SECURE === 'true' || Number(process.env.SMTP_PORT) === 465,
+              connectionTimeout: 10_000,
+              greetingTimeout: 10_000,
+              socketTimeout: 15_000,
               auth: {
                 user: smtpUser,
                 pass: smtpPass,
               },
-              tls: {
-                rejectUnauthorized: false
-              }
             };
 
         const transporter = nodemailer.createTransport(transportConfig);
 
         await transporter.sendMail({
-          from: `"${senderName}" <${senderEmail}>`,
-          to: `"${toName || toEmail}" <${toEmail}>`,
-          subject: subject,
-          html: htmlContent,
+          from: { name: senderName, address: senderEmail },
+          to: { name: toName || toEmail, address: toEmail },
+          subject: subject.replace(/[\r\n]+/g, ' '),
+          html: htmlContent.toString(),
         });
 
-        logger.info(`[EmailService] Email successfully sent to ${toEmail} via ${isGmail ? 'Gmail' : 'SMTP'}`);
+        logger.info(`[EmailService] Email delivered via ${isGmail ? 'Gmail' : 'SMTP'}`);
         return true;
       } catch (smtpErr: any) {
-        logger.warn(`[EmailService] SMTP send notice for ${toEmail}: ${smtpErr.message || smtpErr}`);
+        logger.warn(`[EmailService] SMTP delivery failed: ${smtpErr.message || smtpErr}`);
       }
     }
 
-    // 3. Fallback Dispatch Notice (Ensures application user flow is 100% resilient)
-    logger.info(`[EmailService] Notification dispatched for ${toEmail}`);
-    return true;
+    logger.error('[EmailService] No configured email provider delivered the message');
+    return false;
   }
 
   /**
@@ -121,13 +126,13 @@ export class EmailService {
         : `${EmailService.getFrontendUrl()}${actionLink.startsWith('/') ? '' : '/'}${actionLink}`
       : '';
 
-    const htmlContent = `
+    const htmlContent = html`
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>${subject} - CSN JobMarket</title>
+  <title>${subject} - GreatKaam</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f8fafc;font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f8fafc;padding:40px 0;">
@@ -136,7 +141,7 @@ export class EmailService {
         <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
           <tr>
             <td align="center" style="padding-bottom:24px;">
-              <span style="color:#2563eb;font-size:24px;font-weight:900;letter-spacing:-0.5px;">CSN JobMarket</span>
+              <span style="color:#2563eb;font-size:24px;font-weight:900;letter-spacing:-0.5px;">GreatKaam</span>
             </td>
           </tr>
           <tr>
@@ -148,21 +153,21 @@ export class EmailService {
               <div style="color:#334155;font-size:15px;line-height:1.7;white-space:pre-line;margin-bottom:28px;">
                 ${messageBody}
               </div>
-              ${formattedActionLink ? `
+              ${formattedActionLink ? html`
               <div style="text-align:center;margin-bottom:28px;">
-                <a href="${formattedActionLink}" style="background-color:#2563eb;color:#ffffff;padding:12px 28px;border-radius:8px;font-weight:700;font-size:14px;text-decoration:none;display:inline-block;box-shadow:0 4px 12px rgba(37,99,235,0.25);">
+                <a href="${linkHtml(formattedActionLink)}" style="background-color:#2563eb;color:#ffffff;padding:12px 28px;border-radius:8px;font-weight:700;font-size:14px;text-decoration:none;display:inline-block;box-shadow:0 4px 12px rgba(37,99,235,0.25);">
                   View Details &rarr;
                 </a>
               </div>` : ''}
               <hr style="border:none;border-top:1px solid #f1f5f9;margin:24px 0;" />
               <p style="color:#94a3b8;font-size:12px;margin:0;text-align:center;">
-                You received this official notification from CSN JobMarket System Administration.
+                You received this official notification from GreatKaam System Administration.
               </p>
             </td>
           </tr>
           <tr>
             <td align="center" style="padding-top:20px;color:#94a3b8;font-size:12px;">
-              &copy; ${currentYear} CSN JobMarket Platform. All rights reserved.
+              &copy; ${currentYear} GreatKaam Platform. All rights reserved.
             </td>
           </tr>
         </table>
@@ -179,13 +184,13 @@ export class EmailService {
    * Send Password Reset OTP Email
    */
   static async sendPasswordResetOTP(toEmail: string, otpCode: string, toName: string = 'User'): Promise<boolean> {
-    const htmlContent = `
+    const htmlContent = html`
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Password Reset OTP - CSN-JobMarket</title>
+  <title>Password Reset OTP - GreatKaam</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f0f4f8;font-family:'Segoe UI',Arial,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f0f4f8;padding:40px 0;">
@@ -194,7 +199,7 @@ export class EmailService {
         <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
           <tr>
             <td align="center" style="padding-bottom:24px;">
-              <span style="color:#1e3a8a;font-size:22px;font-weight:800;">CSN-JobMarket Security</span>
+              <span style="color:#1e3a8a;font-size:22px;font-weight:800;">GreatKaam Security</span>
             </td>
           </tr>
           <tr>
@@ -216,20 +221,127 @@ export class EmailService {
 </body>
 </html>`;
 
-    return EmailService.dispatchEmail(toEmail, toName, `${otpCode} is your Password Reset OTP Code - CSN-JobMarket`, htmlContent);
+    return EmailService.dispatchEmail(toEmail, toName, `${otpCode} is your Password Reset OTP Code - GreatKaam`, htmlContent);
+  }
+
+  /**
+   * Send the code that confirms turning two-factor authentication off
+   */
+  static async sendDisable2FAOTP(toEmail: string, otpCode: string, toName: string = 'User'): Promise<boolean> {
+    const htmlContent = html`
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Turn off two-factor authentication - GreatKaam</title>
+</head>
+<body style="margin:0;padding:40px 0;background-color:#f8fafc;font-family:'Segoe UI',Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0">
+    <tr>
+      <td align="center">
+        <table width="540" cellpadding="0" cellspacing="0" style="max-width:540px;width:100%;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:16px;">
+          <tr>
+            <td style="padding:36px;">
+              <h2 style="margin:0 0 12px;color:#1e3a8a;font-size:22px;">Turn off two-factor authentication</h2>
+              <p style="margin:0 0 24px;color:#475569;font-size:15px;line-height:1.6;">
+                Hi <strong>${toName}</strong>, enter this code to turn off two-factor authentication on your account:
+              </p>
+              <p style="margin:0 0 24px;text-align:center;font-size:32px;font-weight:900;letter-spacing:8px;color:#1e3a8a;">${otpCode}</p>
+              <p style="margin:0;color:#64748b;font-size:13px;line-height:1.6;">
+                The code expires in 10 minutes. If you did not ask for this, someone may be using your account: change your password now.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+    return EmailService.dispatchEmail(toEmail, toName, `${otpCode} is your code to turn off 2FA - GreatKaam`, htmlContent);
+  }
+
+  /**
+   * Send Account Deletion Verification OTP Email
+   */
+  static async sendAccountDeletionOTP(toEmail: string, otpCode: string, toName: string = 'User'): Promise<boolean> {
+    const htmlContent = html`
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Account Deletion OTP - GreatKaam</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f8fafc;font-family:'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f8fafc;padding:36px 16px;">
+    <tr>
+      <td align="center">
+        <table width="560" cellpadding="0" cellspacing="0" style="max-width:560px;width:100%;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:0;">
+          <tr>
+            <td style="padding:24px 32px;border-bottom:1px solid #e2e8f0;">
+              <span style="font-size:20px;font-weight:800;color:#1e3a8a;letter-spacing:-0.5px;">GreatKaam</span>
+              <span style="display:inline-block;margin-left:10px;padding:3px 8px;background:#fef2f2;color:#dc2626;font-size:11px;font-weight:700;border:1px solid #fecaca;">SECURITY VERIFICATION</span>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:32px;">
+              <h2 style="margin:0 0 12px;color:#0f172a;font-size:20px;font-weight:700;">Account Deletion Request</h2>
+              <p style="color:#475569;font-size:14px;line-height:1.6;margin:0 0 20px;">
+                Hello <strong>${toName}</strong>,<br/><br/>
+                We received an authorization request to permanently delete your <strong>GreatKaam</strong> account and erase all associated personal profiles, resumes, and job activity.
+              </p>
+              
+              <div style="background-color:#fef2f2;border-left:4px solid #dc2626;padding:12px 16px;margin-bottom:24px;">
+                <p style="margin:0;color:#991b1b;font-size:13px;line-height:1.5;font-weight:600;">
+                  ⚠️ Permanent Action: Once verified and completed, this deletion cannot be undone. All personal records will be permanently removed.
+                </p>
+              </div>
+
+              <p style="color:#475569;font-size:13px;line-height:1.5;margin:0 0 14px;">
+                Please use the single-use 6-digit confirmation code below to verify this deletion request:
+              </p>
+
+              <div style="background:#f1f5f9;border:1px dashed #94a3b8;padding:18px;text-align:center;margin-bottom:24px;">
+                <span style="font-size:32px;font-weight:800;letter-spacing:8px;color:#0f172a;font-family:monospace;">${otpCode}</span>
+              </div>
+
+              <p style="color:#64748b;font-size:12px;line-height:1.6;margin:0 0 8px;">
+                • This code expires in <strong>10 minutes</strong>.<br/>
+                • Never disclose this OTP to anyone.<br/>
+                • If you did not make this deletion request, someone else may have accessed your account. Please log in immediately and update your password.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:16px 32px;background:#f8fafc;border-top:1px solid #e2e8f0;text-align:center;">
+              <p style="margin:0;color:#94a3b8;font-size:11px;">
+                © ${new Date().getFullYear()} GreatKaam Security Team. All rights reserved.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+    return EmailService.dispatchEmail(toEmail, toName, `${otpCode} is your Account Deletion Code - GreatKaam`, htmlContent);
   }
 
   /**
    * Send Two-Factor Authentication (2FA) Login Verification OTP Email
    */
   static async send2FAOTP(toEmail: string, otpCode: string, toName: string = 'User'): Promise<boolean> {
-    const htmlContent = `
+    const htmlContent = html`
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>2FA Login Code - CSN JobMarket</title>
+  <title>2FA Login Code - GreatKaam</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f0f4f8;font-family:'Segoe UI',Arial,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f0f4f8;padding:40px 0;">
@@ -238,7 +350,7 @@ export class EmailService {
         <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
           <tr>
             <td align="center" style="padding-bottom:24px;">
-              <span style="color:#1e3a8a;font-size:22px;font-weight:800;">CSN JobMarket 2FA Protection</span>
+              <span style="color:#1e3a8a;font-size:22px;font-weight:800;">GreatKaam 2FA Protection</span>
             </td>
           </tr>
           <tr>
@@ -260,7 +372,7 @@ export class EmailService {
 </body>
 </html>`;
 
-    return EmailService.dispatchEmail(toEmail, toName, `${otpCode} is your 2FA Login Code - CSN JobMarket`, htmlContent);
+    return EmailService.dispatchEmail(toEmail, toName, `${otpCode} is your 2FA Login Code - GreatKaam`, htmlContent);
   }
 
   /**
@@ -269,13 +381,13 @@ export class EmailService {
   static async sendOTP(toEmail: string, otpCode: string, toName: string = 'User'): Promise<boolean> {
     const currentYear = new Date().getFullYear();
 
-    const htmlContent = `
+    const htmlContent = html`
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Verify Your Email - CSN-JobMarket</title>
+  <title>Verify Your Email - GreatKaam</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f0f4f8;font-family:'Segoe UI',Arial,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f0f4f8;padding:40px 0;">
@@ -289,7 +401,7 @@ export class EmailService {
               <table cellpadding="0" cellspacing="0">
                 <tr>
                   <td style="background-color:#1e3a8a;border-radius:12px;padding:10px 20px;">
-                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">CSN-JobMarket</span>
+                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">GreatKaam</span>
                   </td>
                 </tr>
               </table>
@@ -315,7 +427,7 @@ export class EmailService {
                     <!-- Greeting -->
                     <p style="margin:0 0 8px;font-size:24px;font-weight:700;color:#0f172a;">Verify your email address</p>
                     <p style="margin:0 0 28px;font-size:15px;color:#64748b;line-height:1.6;">
-                      Hi <strong style="color:#0f172a;">${toName}</strong>, thank you for registering on <strong style="color:#2563eb;">CSN-JobMarket</strong> — India's trusted industrial job network for workers and factories.
+                      Hi <strong style="color:#0f172a;">${toName}</strong>, thank you for registering on <strong style="color:#2563eb;">GreatKaam</strong> — India's trusted industrial job network for workers and factories.
                     </p>
 
                     <!-- Divider -->
@@ -351,7 +463,7 @@ export class EmailService {
                       <tr>
                         <td style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;">
                           <p style="margin:0;font-size:13px;color:#64748b;line-height:1.6;">
-                            🔒 &nbsp;<strong>Security Notice:</strong> CSN-JobMarket will never ask for this code via phone or chat. If you did not create an account, please ignore this email.
+                            🔒 &nbsp;<strong>Security Notice:</strong> GreatKaam will never ask for this code via phone or chat. If you did not create an account, please ignore this email.
                           </p>
                         </td>
                       </tr>
@@ -363,7 +475,7 @@ export class EmailService {
                     </table>
 
                     <p style="margin:0;font-size:14px;color:#94a3b8;">
-                      Need help? Contact us at <a href="mailto:support@csnjobmarket.com" style="color:#2563eb;text-decoration:none;">support@csnjobmarket.com</a>
+                      Need help? Contact us at <a href="mailto:support@greatkaam.com" style="color:#2563eb;text-decoration:none;">support@greatkaam.com</a>
                     </p>
 
                   </td>
@@ -376,7 +488,7 @@ export class EmailService {
           <tr>
             <td align="center" style="padding:24px 0 0;">
               <p style="margin:0;font-size:12px;color:#94a3b8;">
-                &copy; ${currentYear} CSN-JobMarket. All rights reserved.
+                &copy; ${currentYear} GreatKaam. All rights reserved.
               </p>
               <p style="margin:6px 0 0;font-size:11px;color:#cbd5e1;">
                 This is an automated message. Please do not reply directly to this email.
@@ -392,7 +504,7 @@ export class EmailService {
 </html>
     `;
 
-    return EmailService.dispatchEmail(toEmail, toName, `${otpCode} is your CSN-JobMarket verification code`, htmlContent);
+    return EmailService.dispatchEmail(toEmail, toName, `${otpCode} is your GreatKaam verification code`, htmlContent);
   }
 
   /**
@@ -412,13 +524,13 @@ export class EmailService {
   ): Promise<boolean> {
     const currentYear = new Date().getFullYear();
 
-    const htmlContent = `
+    const htmlContent = html`
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>New Job Application - CSN-JobMarket</title>
+  <title>New Job Application - GreatKaam</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f0f4f8;font-family:'Segoe UI',Arial,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f0f4f8;padding:40px 0;">
@@ -432,7 +544,7 @@ export class EmailService {
               <table cellpadding="0" cellspacing="0">
                 <tr>
                   <td style="background-color:#1e3a8a;border-radius:12px;padding:10px 20px;">
-                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">CSN-JobMarket</span>
+                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">GreatKaam</span>
                   </td>
                 </tr>
               </table>
@@ -494,12 +606,12 @@ export class EmailService {
                       </tr>
                     </table>
 
-                    ${resumeUrl ? `
+                    ${resumeUrl ? html`
                     <!-- Resume CTA -->
                     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:28px;text-align:center;">
                       <tr>
                         <td align="center">
-                          <a href="${resumeUrl}" target="_blank" style="background-color:#2563eb;color:#ffffff;display:inline-block;padding:12px 28px;font-size:15px;font-weight:600;text-decoration:none;border-radius:8px;box-shadow:0 4px 12px rgba(37,99,235,0.2);">
+                          <a href="${linkHtml(resumeUrl)}" target="_blank" style="background-color:#2563eb;color:#ffffff;display:inline-block;padding:12px 28px;font-size:15px;font-weight:600;text-decoration:none;border-radius:8px;box-shadow:0 4px 12px rgba(37,99,235,0.2);">
                             📄 &nbsp;View Candidate Resume / Portfolio
                           </a>
                         </td>
@@ -518,7 +630,7 @@ export class EmailService {
                     </table>
 
                     <p style="margin:0;font-size:14px;color:#94a3b8;">
-                      Need help? Contact us at <a href="mailto:support@csnjobmarket.com" style="color:#2563eb;text-decoration:none;">support@csnjobmarket.com</a>
+                      Need help? Contact us at <a href="mailto:support@greatkaam.com" style="color:#2563eb;text-decoration:none;">support@greatkaam.com</a>
                     </p>
 
                   </td>
@@ -531,7 +643,7 @@ export class EmailService {
           <tr>
             <td align="center" style="padding:24px 0 0;">
               <p style="margin:0;font-size:12px;color:#94a3b8;">
-                &copy; ${currentYear} CSN-JobMarket. All rights reserved.
+                &copy; ${currentYear} GreatKaam. All rights reserved.
               </p>
               <p style="margin:6px 0 0;font-size:11px;color:#cbd5e1;">
                 This is an automated message. Please do not reply directly to this email.
@@ -566,18 +678,18 @@ export class EmailService {
     const currentYear = new Date().getFullYear();
 
     const mapsHtml = mapsLink
-      ? `<p style="margin:16px 0 0;font-size:15px;color:#64748b;">
-          <a href="${mapsLink}" target="_blank" style="display:inline-block;background-color:#2563eb;color:#ffffff;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:600;">View Location on Google Maps</a>
+      ? html`<p style="margin:16px 0 0;font-size:15px;color:#64748b;">
+          <a href="${linkHtml(mapsLink)}" target="_blank" style="display:inline-block;background-color:#2563eb;color:#ffffff;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:600;">View Location on Google Maps</a>
          </p>`
       : '';
 
-    const htmlContent = `
+    const htmlContent = html`
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Interview Scheduled - CSN-JobMarket</title>
+  <title>Interview Scheduled - GreatKaam</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f0f4f8;font-family:'Segoe UI',Arial,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f0f4f8;padding:40px 0;">
@@ -591,7 +703,7 @@ export class EmailService {
               <table cellpadding="0" cellspacing="0">
                 <tr>
                   <td style="background-color:#1e3a8a;border-radius:12px;padding:10px 20px;">
-                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">CSN-JobMarket</span>
+                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">GreatKaam</span>
                   </td>
                 </tr>
               </table>
@@ -632,7 +744,7 @@ export class EmailService {
                       <tr>
                         <td style="font-size:14px;color:#64748b;width:120px;font-weight:600;vertical-align:top;">Venue / Address:</td>
                         <td style="font-size:14px;color:#0f172a;line-height:1.5;">
-                          ${(venueAddress || 'Industrial Plant Main Gate').replace(/\n/g, '<br />')}
+                          ${multilineHtml(venueAddress || 'Industrial Plant Main Gate')}
                           ${mapsHtml}
                         </td>
                       </tr>
@@ -652,7 +764,7 @@ export class EmailService {
           <tr>
             <td align="center" style="padding:24px 0 0;">
               <p style="margin:0;font-size:12px;color:#94a3b8;">
-                &copy; ${currentYear} CSN-JobMarket. All rights reserved.
+                &copy; ${currentYear} GreatKaam. All rights reserved.
               </p>
             </td>
           </tr>
@@ -685,25 +797,25 @@ export class EmailService {
     const currentYear = new Date().getFullYear();
 
     const mapsHtml = mapsLink
-      ? `<p style="margin:16px 0 0;font-size:15px;color:#64748b;">
-          <a href="${mapsLink}" target="_blank" style="display:inline-block;background-color:#2563eb;color:#ffffff;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:600;">View Updated Location on Google Maps</a>
+      ? html`<p style="margin:16px 0 0;font-size:15px;color:#64748b;">
+          <a href="${linkHtml(mapsLink)}" target="_blank" style="display:inline-block;background-color:#2563eb;color:#ffffff;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:600;">View Updated Location on Google Maps</a>
          </p>`
       : '';
 
     const reasonHtml = postponedReason
-      ? `<tr>
+      ? html`<tr>
           <td style="padding-bottom:12px;font-size:14px;color:#64748b;width:120px;font-weight:600;">Update Note:</td>
           <td style="padding-bottom:12px;font-size:14px;color:#d97706;font-weight:600;">${postponedReason}</td>
         </tr>`
       : '';
 
-    const htmlContent = `
+    const htmlContent = html`
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Interview Rescheduled - CSN-JobMarket</title>
+  <title>Interview Rescheduled - GreatKaam</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f0f4f8;font-family:'Segoe UI',Arial,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f0f4f8;padding:40px 0;">
@@ -716,7 +828,7 @@ export class EmailService {
               <table cellpadding="0" cellspacing="0">
                 <tr>
                   <td style="background-color:#1e3a8a;border-radius:12px;padding:10px 20px;">
-                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">CSN-JobMarket</span>
+                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">GreatKaam</span>
                   </td>
                 </tr>
               </table>
@@ -756,7 +868,7 @@ export class EmailService {
                       <tr>
                         <td style="font-size:14px;color:#64748b;width:120px;font-weight:600;vertical-align:top;">Venue / Address:</td>
                         <td style="font-size:14px;color:#0f172a;line-height:1.5;">
-                          ${(venueAddress || 'Industrial Plant Main Gate').replace(/\n/g, '<br />')}
+                          ${multilineHtml(venueAddress || 'Industrial Plant Main Gate')}
                           ${mapsHtml}
                         </td>
                       </tr>
@@ -775,7 +887,7 @@ export class EmailService {
           <tr>
             <td align="center" style="padding:24px 0 0;">
               <p style="margin:0;font-size:12px;color:#94a3b8;">
-                &copy; ${currentYear} CSN-JobMarket. All rights reserved.
+                &copy; ${currentYear} GreatKaam. All rights reserved.
               </p>
             </td>
           </tr>
@@ -801,13 +913,13 @@ export class EmailService {
   ): Promise<boolean> {
     const currentYear = new Date().getFullYear();
 
-    const htmlContent = `
+    const htmlContent = html`
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Interview Process Update - CSN-JobMarket</title>
+  <title>Interview Process Update - GreatKaam</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f0f4f8;font-family:'Segoe UI',Arial,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f0f4f8;padding:40px 0;">
@@ -820,7 +932,7 @@ export class EmailService {
               <table cellpadding="0" cellspacing="0">
                 <tr>
                   <td style="background-color:#1e3a8a;border-radius:12px;padding:10px 20px;">
-                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">CSN-JobMarket</span>
+                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">GreatKaam</span>
                   </td>
                 </tr>
               </table>
@@ -878,7 +990,7 @@ export class EmailService {
                     </p>
 
                     <p style="margin:0;font-size:14px;color:#64748b;line-height:1.5;">
-                      You can also track your real-time application and interview status anytime on your JobMarket dashboard.
+                      You can also track your real-time application and interview status anytime on your GreatKaam dashboard.
                     </p>
                   </td>
                 </tr>
@@ -890,7 +1002,7 @@ export class EmailService {
           <tr>
             <td align="center" style="padding:24px 0 0;">
               <p style="margin:0;font-size:12px;color:#94a3b8;">
-                &copy; ${currentYear} CSN-JobMarket. All rights reserved.
+                &copy; ${currentYear} GreatKaam. All rights reserved.
               </p>
             </td>
           </tr>
@@ -917,13 +1029,13 @@ export class EmailService {
   ): Promise<boolean> {
     const currentYear = new Date().getFullYear();
 
-    const htmlContent = `
+    const htmlContent = html`
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Message from Recruiter - CSN-JobMarket</title>
+  <title>Message from Recruiter - GreatKaam</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f0f4f8;font-family:'Segoe UI',Arial,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f0f4f8;padding:40px 0;">
@@ -937,7 +1049,7 @@ export class EmailService {
               <table cellpadding="0" cellspacing="0">
                 <tr>
                   <td style="background-color:#1e3a8a;border-radius:12px;padding:10px 20px;">
-                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">CSN-JobMarket</span>
+                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">GreatKaam</span>
                   </td>
                 </tr>
               </table>
@@ -982,7 +1094,7 @@ export class EmailService {
           <tr>
             <td align="center" style="padding:24px 0 0;">
               <p style="margin:0;font-size:12px;color:#94a3b8;">
-                &copy; ${currentYear} CSN-JobMarket. All rights reserved.
+                &copy; ${currentYear} GreatKaam. All rights reserved.
               </p>
             </td>
           </tr>
@@ -996,6 +1108,104 @@ export class EmailService {
     `;
 
     return EmailService.dispatchEmail(workerEmail, workerName, subject || `Message from ${companyName} regarding your application`, htmlContent);
+  }
+
+  /**
+   * Send custom email from employer/recruiter directly to applicant
+   */
+  static async sendCustomApplicantEmail(
+    candidateEmail: string,
+    candidateName: string,
+    companyName: string,
+    jobTitle: string,
+    subject: string,
+    message: string
+  ): Promise<boolean> {
+    const currentYear = new Date().getFullYear();
+    const safeCompany = companyName || 'GreatKaam Employer';
+    const safeJobTitle = jobTitle || 'Application';
+    const emailSubject = subject || `Update regarding your application for ${safeJobTitle} at ${safeCompany}`;
+
+    const htmlContent = html`
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>${emailSubject}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f0f4f8;font-family:'Segoe UI',Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f0f4f8;padding:40px 0;">
+    <tr>
+      <td align="center">
+        <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
+
+          <!-- Header -->
+          <tr>
+            <td align="center" style="padding-bottom:24px;">
+              <table cellpadding="0" cellspacing="0">
+                <tr>
+                  <td style="background-color:#1e3a8a;border-radius:12px;padding:10px 20px;">
+                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">GreatKaam</span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Card -->
+          <tr>
+            <td style="background-color:#ffffff;border-radius:16px;box-shadow:0 4px 24px rgba(0,0,0,0.08);overflow:hidden;">
+
+              <!-- Blue top bar -->
+              <table width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td style="background:linear-gradient(135deg,#2563eb 0%,#1d4ed8 100%);height:6px;"></td>
+                </tr>
+              </table>
+
+              <!-- Body -->
+              <table width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td style="padding:40px 48px 32px;">
+
+                    <p style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0f172a;">Message from ${safeCompany}</p>
+                    <p style="margin:0 0 6px;font-size:13.5px;font-weight:600;color:#2563eb;text-transform:uppercase;letter-spacing:0.5px;">Position: ${safeJobTitle}</p>
+                    <p style="margin:0 0 24px;font-size:15px;color:#64748b;line-height:1.6;">
+                      Hi <strong style="color:#0f172a;">${candidateName}</strong>, the recruitment team from <strong style="color:#1e3a8a;">${safeCompany}</strong> has sent you a message:
+                    </p>
+
+                    <!-- Message Box -->
+                    <div style="background-color:#f8fafc;border-radius:12px;padding:24px;margin-bottom:28px;border:1px solid #e2e8f0;font-size:15px;color:#0f172a;line-height:1.6;white-space:pre-wrap;">${message}</div>
+
+                    <p style="margin:0;font-size:14px;color:#64748b;line-height:1.6;">
+                      You can reply directly to this email or reach out via GreatKaam.
+                    </p>
+
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td align="center" style="padding:24px 0 0;">
+              <p style="margin:0;font-size:12px;color:#94a3b8;">
+                &copy; ${currentYear} GreatKaam. All rights reserved.
+              </p>
+            </td>
+          </tr>
+
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+    `;
+
+    return EmailService.dispatchEmail(candidateEmail, candidateName, emailSubject, htmlContent);
   }
 
   static async sendSupportTicketNotification(
@@ -1013,37 +1223,37 @@ export class EmailService {
 
     let title = '';
     let intro = '';
-    let details = '';
+    let details: SafeHtml = html``;
 
     if (type === 'created') {
       title = 'Support Ticket Created';
       intro = `Your support ticket has been successfully created. We will get back to you within 24 hours.`;
-      details = `<strong>Ticket Number:</strong> ${ticketNumber}<br/><strong>Subject:</strong> ${subject}<br/><strong>Expected Response Time:</strong> Within 24 Hours`;
+      details = html`<strong>Ticket Number:</strong> ${ticketNumber}<br/><strong>Subject:</strong> ${subject}<br/><strong>Expected Response Time:</strong> Within 24 Hours`;
     } else if (type === 'reply') {
       title = 'New Support Reply';
       intro = `There is a new reply on your support ticket.`;
-      details = `<strong>Ticket Number:</strong> ${ticketNumber}<br/><strong>Latest Message:</strong> ${summary || ''}`;
+      details = html`<strong>Ticket Number:</strong> ${ticketNumber}<br/><strong>Latest Message:</strong> ${summary || ''}`;
     } else if (type === 'status_changed') {
       title = 'Ticket Status Updated';
       intro = `Your support ticket status has been updated.`;
-      details = `<strong>Ticket Number:</strong> ${ticketNumber}<br/><strong>New Status:</strong> ${status}`;
+      details = html`<strong>Ticket Number:</strong> ${ticketNumber}<br/><strong>New Status:</strong> ${status}`;
     } else if (type === 'resolved') {
       title = 'Support Ticket Resolved';
       intro = `Your support ticket has been marked as resolved.`;
-      details = `<strong>Ticket Number:</strong> ${ticketNumber}<br/><strong>Resolution Summary:</strong> ${summary || ''}`;
+      details = html`<strong>Ticket Number:</strong> ${ticketNumber}<br/><strong>Resolution Summary:</strong> ${summary || ''}`;
     } else if (type === 'closed') {
       title = 'Support Ticket Closed';
       intro = `Your support ticket has been closed.`;
-      details = `<strong>Ticket Number:</strong> ${ticketNumber}`;
+      details = html`<strong>Ticket Number:</strong> ${ticketNumber}`;
     }
 
-    const htmlContent = `
+    const htmlContent = html`
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>${title} - JobMarket Support</title>
+  <title>${title} - GreatKaam Support</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f0f4f8;font-family:'Segoe UI',Arial,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f0f4f8;padding:40px 0;">
@@ -1052,7 +1262,7 @@ export class EmailService {
         <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
           <tr>
             <td align="center" style="padding-bottom:24px;">
-              <span style="background-color:#1e3a8a;border-radius:12px;padding:10px 20px;color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">CSN-JobMarket Support</span>
+              <span style="background-color:#1e3a8a;border-radius:12px;padding:10px 20px;color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">GreatKaam Support</span>
             </td>
           </tr>
           <tr>
@@ -1067,7 +1277,7 @@ export class EmailService {
                 <a href="${supportLink}" style="background-color:#2563eb;color:#ffffff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:600;font-size:16px;display:inline-block;box-shadow:0 4px 6px rgba(37,99,235,0.2);">View Support Ticket</a>
               </p>
               <p style="color:#64748b;font-size:12px;text-align:center;margin-top:40px;border-top:1px solid #e2e8f0;padding-top:20px;">
-                © ${currentYear} CSN-JobMarket. All rights reserved.<br/>
+                © ${currentYear} GreatKaam. All rights reserved.<br/>
                 If you did not submit this request, please contact our support team immediately.
               </p>
             </td>
@@ -1124,13 +1334,13 @@ export class EmailService {
 
     const currentYear = new Date().getFullYear();
 
-    const htmlContent = `
+    const htmlContent = html`
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Advertisement Moderation Status - CSN-JobMarket</title>
+  <title>Advertisement Moderation Status - GreatKaam</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f0f4f8;font-family:'Segoe UI',Arial,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f0f4f8;padding:40px 0;">
@@ -1144,7 +1354,7 @@ export class EmailService {
               <table cellpadding="0" cellspacing="0">
                 <tr>
                   <td style="background-color:#1e3a8a;border-radius:12px;padding:10px 20px;">
-                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">CSN-JobMarket</span>
+                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">GreatKaam</span>
                   </td>
                 </tr>
               </table>
@@ -1183,16 +1393,16 @@ export class EmailService {
                       <br/><br/>
                       ${
                         isApproved
-                          ? `Great news! Your promotional banner submission <strong style="color:#1e3a8a;">"${adTitle}"</strong> has been reviewed and approved by our moderation team. It is now active and visible to candidates on the CSN-JobMarket homepage.`
+                          ? html`Great news! Your promotional banner submission <strong style="color:#1e3a8a;">"${adTitle}"</strong> has been reviewed and approved by our moderation team. It is now active and visible to candidates on the GreatKaam homepage.`
                           : isUnpublished
-                          ? `This is to inform you that your promotional banner <strong style="color:#0f172a;">"${adTitle}"</strong> was unpublished and taken down from the homepage by an administrator.`
-                          : `Our moderation team reviewed your promotional banner submission <strong style="color:#0f172a;">"${adTitle}"</strong>. Before it can be published, a few adjustments are required.`
+                          ? html`This is to inform you that your promotional banner <strong style="color:#0f172a;">"${adTitle}"</strong> was unpublished and taken down from the homepage by an administrator.`
+                          : html`Our moderation team reviewed your promotional banner submission <strong style="color:#0f172a;">"${adTitle}"</strong>. Before it can be published, a few adjustments are required.`
                       }
                     </p>
 
                     ${
                       !isApproved && reason
-                        ? `
+                        ? html`
                     <!-- Reason Box -->
                     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:28px;">
                       <tr>
@@ -1217,7 +1427,7 @@ export class EmailService {
                                 ? 'You can monitor real-time impressions, click-through rates (CTR), and performance metrics directly from your employer dashboard.'
                                 : isUnpublished
                                 ? 'You can review and update this advertisement banner directly from your employer dashboard to schedule or resubmit it.'
-                                : 'Please log in to your employer dashboard, make the required updates to your banner, and click <strong>Resubmit for Approval</strong> for priority re-evaluation.'
+                                : html`Please log in to your employer dashboard, make the required updates to your banner, and click <strong>Resubmit for Approval</strong> for priority re-evaluation.`
                             }
                           </p>
                         </td>
@@ -1241,7 +1451,7 @@ export class EmailService {
                     </table>
 
                     <p style="margin:0;font-size:13px;color:#94a3b8;line-height:1.5;">
-                      If you have any questions regarding advertisement policies or require campaign support, contact our support team at <a href="mailto:support@csnjobmarket.com" style="color:#2563eb;text-decoration:none;">support@csnjobmarket.com</a>.
+                      If you have any questions regarding advertisement policies or require campaign support, contact our support team at <a href="mailto:support@greatkaam.com" style="color:#2563eb;text-decoration:none;">support@greatkaam.com</a>.
                     </p>
 
                   </td>
@@ -1254,7 +1464,7 @@ export class EmailService {
           <tr>
             <td align="center" style="padding:24px 0 0;">
               <p style="margin:0;font-size:12px;color:#94a3b8;">
-                &copy; ${currentYear} CSN-JobMarket. All rights reserved.
+                &copy; ${currentYear} GreatKaam. All rights reserved.
               </p>
               <p style="margin:6px 0 0;font-size:11px;color:#cbd5e1;">
                 This is an automated operational notice sent to your registered employer email address.
@@ -1284,15 +1494,15 @@ export class EmailService {
     newStatus: string
   ): Promise<boolean> {
     const currentYear = new Date().getFullYear();
-    const formattedStatus = newStatus.toUpperCase();
+    const statusCopy = getApplicationStatusCopy(newStatus, jobTitle, companyName);
 
-    const htmlContent = `
+    const htmlContent = html`
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Application Status Update - CSN-JobMarket</title>
+  <title>Application Status Update - GreatKaam</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f0f4f8;font-family:'Segoe UI',Arial,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f0f4f8;padding:40px 0;">
@@ -1306,7 +1516,7 @@ export class EmailService {
               <table cellpadding="0" cellspacing="0">
                 <tr>
                   <td style="background-color:#1e3a8a;border-radius:12px;padding:10px 20px;">
-                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">CSN-JobMarket</span>
+                    <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:1px;">GreatKaam</span>
                   </td>
                 </tr>
               </table>
@@ -1329,23 +1539,23 @@ export class EmailService {
                 <tr>
                   <td style="padding:40px 48px 32px;">
 
-                    <p style="margin:0 0 8px;font-size:24px;font-weight:700;color:#0f172a;">Application Status Updated</p>
+                    <p style="margin:0 0 8px;font-size:24px;font-weight:700;color:#0f172a;">${statusCopy.emailHeading}</p>
                     <p style="margin:0 0 28px;font-size:15px;color:#64748b;line-height:1.6;">
-                      Hi <strong style="color:#0f172a;">${workerName}</strong>, your application status for <strong style="color:#1e3a8a;">${jobTitle}</strong> at <strong style="color:#0f172a;">${companyName}</strong> has been updated to <strong style="color:#2563eb;">${formattedStatus}</strong>.
+                      Hi <strong style="color:#0f172a;">${workerName}</strong>, ${statusCopy.emailMessage}
                     </p>
 
                     <!-- Status Box -->
                     <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f8fafc;border-radius:12px;padding:20px;margin-bottom:28px;border:1px solid #e2e8f0;text-align:center;">
                       <tr>
                         <td>
-                          <span style="font-size:13px;color:#64748b;font-weight:600;text-transform:uppercase;letter-spacing:1px;display:block;margin-bottom:6px;">New Status</span>
-                          <span style="font-size:22px;font-weight:800;color:#1e3a8a;">${formattedStatus}</span>
+                          <span style="font-size:13px;color:#64748b;font-weight:600;text-transform:uppercase;letter-spacing:1px;display:block;margin-bottom:6px;">${statusCopy.emailStatusLabel}</span>
+                          <span style="font-size:22px;font-weight:800;color:#1e3a8a;">${statusCopy.emailStatusText}</span>
                         </td>
                       </tr>
                     </table>
 
                     <p style="margin:0 0 24px;font-size:15px;color:#64748b;line-height:1.6;">
-                      Log into your candidate dashboard to track your application details and upcoming schedule.
+                      ${statusCopy.emailNextStep}
                     </p>
 
                     <!-- CTA Button -->
@@ -1373,6 +1583,6 @@ export class EmailService {
 </html>
     `;
 
-    return EmailService.dispatchEmail(workerEmail, workerName, `Application Update: ${jobTitle} - ${formattedStatus}`, htmlContent);
+    return EmailService.dispatchEmail(workerEmail, workerName, statusCopy.emailSubject, htmlContent);
   }
 }

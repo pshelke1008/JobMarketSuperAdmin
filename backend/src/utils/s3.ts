@@ -1,31 +1,84 @@
-import { S3Client, PutObjectCommand, DeleteObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { env } from '../config/env';
 import { logger } from './logger';
 import crypto from 'crypto';
+import { BadRequestError } from '../errors/AppError';
+import { downloadGooglePicture, isGooglePictureUrl } from './googlePicture';
+import { UploadKind, readUpload } from './uploadTypes';
+import { FileOwner, PUBLIC_FOLDERS, getStoredFileKey, isPublicFileKey, isStoredFile, ownsFileKey } from './fileOwnership';
 
 export class S3Util {
-  private static client: S3Client | null = null;
+  private static readonly clients = new Map<string, S3Client>();
 
-  private static getClient(): S3Client {
-    if (!this.client) {
-      const region = env.AWS_REGION || 'ap-south-1';
-      const accessKeyId = env.AWS_ACCESS_KEY_ID;
-      const secretAccessKey = env.AWS_SECRET_ACCESS_KEY;
+  private static getCdnBaseUrl(): string {
+    return (env.MEDIA_CDN_URL || '').trim().replace(/\/$/, '');
+  }
 
-      if (!accessKeyId || !secretAccessKey) {
-        logger.warn('AWS credentials (AWS_ACCESS_KEY_ID or AWS_SECRET_ACCESS_KEY) not set in environment.');
+  private static buildObjectUrl(bucket: string, region: string, key: string): string {
+    const cleanKey = key.replace(/^\//, '');
+    const topFolder = cleanKey.split('/')[0];
+    const cdnBase = this.getCdnBaseUrl();
+    if (cdnBase && PUBLIC_FOLDERS.has(topFolder)) {
+      return `${cdnBase}/${cleanKey}`;
+    }
+    return `https://${bucket}.s3.${region}.amazonaws.com/${cleanKey}`;
+  }
+
+  /**
+   * Rewrite direct S3 URLs for our own bucket's public folders to the CloudFront CDN URL
+   * when MEDIA_CDN_URL is configured (keeps S3 private while allowing browser/mobile reads).
+   */
+  static toPublicUrl(urlOrKey?: string | null): string | null | undefined {
+    if (!urlOrKey || typeof urlOrKey !== 'string') return urlOrKey;
+    if (urlOrKey.startsWith('data:')) return urlOrKey;
+    const cdnBase = this.getCdnBaseUrl();
+    if (!cdnBase) return urlOrKey;
+    const bucket = env.AWS_S3_BUCKET_NAME;
+    if (!bucket) return urlOrKey;
+    if (urlOrKey.startsWith(cdnBase)) return urlOrKey;
+    if (urlOrKey.includes(`${bucket}.s3.`) && urlOrKey.includes('.amazonaws.com/')) {
+      const key = this.extractKey(urlOrKey);
+      const topFolder = key.split('/')[0];
+      if (PUBLIC_FOLDERS.has(topFolder)) {
+        return `${cdnBase}/${key}`;
       }
+    }
+    return urlOrKey;
+  }
 
-      this.client = new S3Client({
+  private static getClient(regionOverride?: string): S3Client {
+    const region = regionOverride || env.AWS_REGION || 'ap-south-1';
+    const existingClient = this.clients.get(region);
+    if (existingClient) return existingClient;
+
+    const accessKeyId = env.AWS_ACCESS_KEY_ID?.trim();
+    const secretAccessKey = env.AWS_SECRET_ACCESS_KEY?.trim();
+    const client = accessKeyId && secretAccessKey
+      ? new S3Client({
         region,
         credentials: {
-          accessKeyId: accessKeyId || '',
-          secretAccessKey: secretAccessKey || '',
+          accessKeyId,
+          secretAccessKey,
         },
-      });
+      })
+      : new S3Client({ region });
+
+    if (!accessKeyId || !secretAccessKey) {
+      logger.info('AWS static credentials not set; using default credential provider chain (e.g. IAM Task Role).');
     }
-    return this.client;
+
+    this.clients.set(region, client);
+    return client;
+  }
+
+  private static getRegionFromUrl(urlOrKey: string): string | undefined {
+    try {
+      const hostname = new URL(urlOrKey).hostname;
+      return hostname.match(/(?:^|\.)s3[.-]([a-z0-9-]+)\.amazonaws\.com$/i)?.[1];
+    } catch {
+      return undefined;
+    }
   }
 
   private static getBucket(): string {
@@ -37,48 +90,17 @@ export class S3Util {
   }
 
   /**
-   * Helper to parse Base64 data URI (e.g. data:image/png;base64,xxxx) into Buffer and ContentType
-   */
-  private static parseBase64(base64String: string): { buffer: Buffer; contentType: string; extension: string } {
-    const matches = base64String.match(/^data:([A-Za-z0-9-+.\/]+);base64,(.+)$/);
-    if (matches && matches.length === 3) {
-      const contentType = matches[1].toLowerCase();
-      const buffer = Buffer.from(matches[2], 'base64');
-      
-      let ext = 'bin';
-      if (contentType.includes('pdf')) ext = 'pdf';
-      else if (contentType.includes('word') || contentType.includes('docx')) ext = 'docx';
-      else if (contentType.includes('msword') || contentType.includes('doc')) ext = 'doc';
-      else if (contentType.includes('webp')) ext = 'webp';
-      else if (contentType.includes('png')) ext = 'png';
-      else if (contentType.includes('jpeg') || contentType.includes('jpg')) ext = 'jpg';
-      else if (contentType.includes('svg')) ext = 'svg';
-      else if (contentType.includes('json')) ext = 'json';
-      else if (contentType.includes('text')) ext = 'txt';
-      else if (contentType.includes('mp4')) ext = 'mp4';
-      else {
-        const sub = contentType.split('/')[1]?.split(';')[0];
-        if (sub) ext = sub;
-      }
-
-      return { buffer, contentType, extension: ext };
-    }
-
-    // Default fallback if pure base64 without mime header
-    return {
-      buffer: Buffer.from(base64String, 'base64'),
-      contentType: 'application/octet-stream',
-      extension: 'bin',
-    };
-  }
-
-  /**
    * Upload a base64 encoded image/file to S3.
    * @param base64Data Base64 string or Data URI or direct URL
    * @param folder Folder prefix in bucket (e.g. 'profiles', 'resumes', 'company_logos', 'support')
    * @param customKey Optional custom file key or identifier
    */
-  static async uploadBase64(base64Data: string, folder: string, customKey?: string): Promise<string> {
+  static async uploadBase64(
+    base64Data: string,
+    folder: string,
+    customKey?: string,
+    kind: UploadKind = 'document'
+  ): Promise<string> {
     try {
       if (!base64Data) return '';
       
@@ -87,14 +109,12 @@ export class S3Util {
         return base64Data;
       }
 
+      const { buffer, contentType, extension } = readUpload(base64Data, kind);
       const client = this.getClient();
       const bucket = this.getBucket();
-      const { buffer, contentType, extension } = this.parseBase64(base64Data);
 
-      const filename = customKey 
-        ? (customKey.includes('.') ? customKey : `${customKey}.${extension}`)
-        : `${crypto.randomUUID()}.${extension}`;
-
+      // The extension always comes from the file's real type, never from the name the sender gave it.
+      const filename = `${customKey ? customKey.replace(/\.[^.]*$/, '') : crypto.randomUUID()}.${extension}`;
       const key = `${folder.replace(/\/$/, '')}/${filename}`;
 
       const command = new PutObjectCommand({
@@ -102,190 +122,149 @@ export class S3Util {
         Key: key,
         Body: buffer,
         ContentType: contentType,
+        ...(PUBLIC_FOLDERS.has(folder.replace(/\/$/, '').split('/')[0])
+          ? { CacheControl: 'public, max-age=31536000, immutable' }
+          : {}),
       });
 
       await client.send(command);
 
       const region = env.AWS_REGION || 'ap-south-1';
-      const fileUrl = `https://${bucket}.s3.${region}.amazonaws.com/${key}`;
+      const fileUrl = this.buildObjectUrl(bucket, region, key);
       logger.info(`Successfully uploaded file to S3: ${fileUrl}`);
       return fileUrl;
     } catch (error: any) {
+      if (error instanceof BadRequestError) throw error;
       logger.error('S3 uploadBase64 error:', error);
       throw new Error(`Failed to upload to S3: ${error.message}`);
     }
   }
 
   /**
-   * Download image from a remote URL (e.g. Google profile photo) and upload permanently to S3.
+   * Copies a Google profile picture into our storage. Returns the Google link itself when the copy fails,
+   * and null when the link is not a Google picture at all.
    */
-  static async uploadFromUrl(remoteUrl: string, folder: string, customKey?: string): Promise<string> {
+  static async uploadGooglePicture(pictureUrl: string, userId: string): Promise<string | null> {
+    if (!isGooglePictureUrl(pictureUrl)) return null;
+    const picture = await downloadGooglePicture(pictureUrl);
+    if (!picture) return pictureUrl;
     try {
-      if (!remoteUrl) return '';
-      
       const bucket = this.getBucket();
-      const region = env.AWS_REGION || 'ap-south-1';
-      
-      // If already stored in our S3 bucket, don't re-upload
-      if (remoteUrl.includes(bucket) || (remoteUrl.includes('amazonaws.com') && remoteUrl.includes('profiles/'))) {
-        return remoteUrl;
-      }
-
-      const response = await fetch(remoteUrl);
-      if (!response.ok) {
-        logger.warn(`Failed to fetch image from URL: ${remoteUrl} (${response.statusText})`);
-        return remoteUrl;
-      }
-
-      const arrayBuffer = await response.arrayBuffer();
-      const buffer = Buffer.from(arrayBuffer);
-      const contentType = response.headers.get('content-type') || 'image/jpeg';
-      
-      let ext = 'jpg';
-      if (contentType.includes('webp')) ext = 'webp';
-      else if (contentType.includes('png')) ext = 'png';
-      else if (contentType.includes('jpeg') || contentType.includes('jpg')) ext = 'jpg';
-
-      const filename = customKey 
-        ? (customKey.includes('.') ? customKey : `${customKey}.${ext}`)
-        : `avatar_${crypto.randomUUID()}_${Date.now()}.${ext}`;
-
-      const key = `${folder.replace(/\/$/, '')}/${filename}`;
-      const client = this.getClient();
-
-      const command = new PutObjectCommand({
+      const key = `profiles/avatar_google_${userId}.${picture.extension}`;
+      await this.getClient().send(new PutObjectCommand({
         Bucket: bucket,
         Key: key,
-        Body: buffer,
-        ContentType: contentType,
-      });
-
-      await client.send(command);
-
-      const s3Url = `https://${bucket}.s3.${region}.amazonaws.com/${key}`;
-      logger.info(`Successfully mirrored avatar to S3: ${s3Url}`);
-      return s3Url;
+        Body: picture.buffer,
+        ContentType: picture.contentType,
+      }));
+      return this.buildObjectUrl(bucket, env.AWS_REGION || 'ap-south-1', key);
     } catch (error: any) {
-      logger.error('S3 uploadFromUrl error:', error);
-      return remoteUrl;
+      logger.error('Failed to store Google profile picture:', error);
+      return pictureUrl;
     }
   }
 
   /**
-   * Upload an image (alias for uploadBase64 for backward compatibility with CloudinaryUtil)
+   * Upload an image through the shared S3 upload implementation.
    */
   static async uploadImage(base64Image: string, folder: string, customKey?: string): Promise<string> {
-    return this.uploadBase64(base64Image, folder, customKey);
+    return this.uploadBase64(base64Image, folder, customKey, 'image');
   }
 
   /**
-   * Upload a generic file (alias for uploadBase64 for backward compatibility with CloudinaryUtil)
+   * Upload a generic file through the shared S3 upload implementation.
    */
   static async uploadFile(base64File: string, folder: string, customKey?: string): Promise<string> {
     return this.uploadBase64(base64File, folder, customKey);
   }
 
   /**
-   * Delete an object from S3 by its Key or Full URL
+   * Delete a stored file, but only if it belongs to the given owner. Anything else is left alone.
    */
-  static async deleteFile(keyOrUrl: string): Promise<void> {
+  static async deleteOwnedFile(keyOrUrl: string | null | undefined, owner: FileOwner): Promise<void> {
+    const key = getStoredFileKey(keyOrUrl);
+    if (!key) return;
+    if (!ownsFileKey(owner, key)) {
+      logger.warn(`Refused to delete a stored file that does not belong to its ${owner.kind} owner.`);
+      return;
+    }
     try {
-      if (!keyOrUrl) return;
-      const client = this.getClient();
-      const bucket = this.getBucket();
-      const key = this.extractKey(keyOrUrl);
-
-      if (!key) return;
-
-      const command = new DeleteObjectCommand({
-        Bucket: bucket,
-        Key: key,
-      });
-
-      await client.send(command);
+      await this.getClient().send(new DeleteObjectCommand({ Bucket: this.getBucket(), Key: key }));
       logger.info(`Successfully deleted file from S3: ${key}`);
     } catch (error: any) {
-      logger.error(`S3 deleteFile failure for ${keyOrUrl}:`, error);
+      logger.error(`S3 delete failure for ${key}:`, error);
       // Non-blocking error for delete
     }
   }
 
   /**
-   * Delete image alias
+   * Create a temporary download link for a private file (resume, support attachment), but only if it
+   * belongs to the given owner. Returns null when it does not.
+   * Inline data and links to other sites are returned unchanged, because they are not in our storage.
    */
-  static async deleteImage(keyOrUrl: string): Promise<void> {
-    return this.deleteFile(keyOrUrl);
-  }
+  static async getOwnedDownloadUrl(
+    keyOrUrl: string | null | undefined,
+    owner: FileOwner,
+    expiresInSeconds: number = 900
+  ): Promise<string | null> {
+    if (!keyOrUrl) return null;
+    if (!isStoredFile(keyOrUrl)) return keyOrUrl;
 
-  /**
-   * Generate a Presigned Download URL for private files (e.g. Resumes, Support attachments)
-   * @param keyOrUrl The S3 key or full URL
-   * @param expiresInSeconds Expiration time in seconds (default 15 minutes)
-   */
-  static async getSignedDownloadUrl(keyOrUrl: string, expiresInSeconds: number = 900): Promise<string> {
+    const key = getStoredFileKey(keyOrUrl);
+    if (!key || !ownsFileKey(owner, key)) {
+      logger.warn(`Refused to sign a stored file that does not belong to its ${owner.kind} owner.`);
+      return null;
+    }
     try {
-      if (!keyOrUrl) return '';
-      if (
-        keyOrUrl.startsWith('data:') ||
-        keyOrUrl.includes('X-Amz-Signature') ||
-        keyOrUrl.startsWith('https://res.cloudinary.com')
-      ) {
-        return keyOrUrl;
-      }
-
-      const bucket = this.getBucket();
-      let key = keyOrUrl;
-      if (keyOrUrl.startsWith('http://') || keyOrUrl.startsWith('https://')) {
-        const url = new URL(keyOrUrl);
-        const region = env.AWS_REGION || 'ap-south-1';
-        const bucketHosts = [
-          `${bucket}.s3.${region}.amazonaws.com`,
-          `${bucket}.s3.amazonaws.com`
-        ];
-        if (bucketHosts.includes(url.hostname)) {
-          key = decodeURIComponent(url.pathname.replace(/^\//, ''));
-        } else {
-          const pathStyleHosts = [`s3.${region}.amazonaws.com`, 's3.amazonaws.com'];
-          const path = decodeURIComponent(url.pathname.replace(/^\//, ''));
-          if (pathStyleHosts.includes(url.hostname) && path.startsWith(`${bucket}/`)) {
-            key = path.slice(bucket.length + 1);
-          } else {
-            return keyOrUrl;
-          }
-        }
-      }
-
-      const client = this.getClient();
-
-      const command = new GetObjectCommand({
-        Bucket: bucket,
-        Key: key,
-      });
-
-      const presignedUrl = await getSignedUrl(client, command, { expiresIn: expiresInSeconds });
-      return presignedUrl;
+      return await getSignedUrl(
+        this.getClient(this.getRegionFromUrl(keyOrUrl)),
+        new GetObjectCommand({ Bucket: this.getBucket(), Key: key }),
+        { expiresIn: expiresInSeconds }
+      );
     } catch (error: any) {
       logger.error('Failed to generate presigned download URL:', error);
-      throw error;
+      throw new Error(`Failed to generate download URL: ${error.message}`);
     }
   }
 
   /**
-   * Generate a Presigned Upload URL for direct frontend client uploads
+   * The link to show for a logo or picture. Private files are never exposed: returns '' for them.
    */
-  static async getPresignedUploadUrl(folder: string, filename: string, contentType: string, expiresInSeconds: number = 300) {
+  static getPublicImageUrl(keyOrUrl: string | null | undefined): string {
+    if (!keyOrUrl) return '';
+    if (!isStoredFile(keyOrUrl)) return keyOrUrl;
+    const key = getStoredFileKey(keyOrUrl);
+    return key && isPublicFileKey(key) ? keyOrUrl : '';
+  }
+
+  /**
+   * Generate a Presigned Upload URL for direct frontend client uploads.
+   * The exact size is part of the signature, so S3 refuses an upload of any other size.
+   */
+  static async getPresignedUploadUrl(
+    folder: string,
+    filename: string,
+    contentType: string,
+    contentLength: number,
+    expiresInSeconds: number = 300
+  ) {
     try {
       const client = this.getClient();
       const bucket = this.getBucket();
-      const key = `${folder.replace(/\/$/, '')}/${crypto.randomUUID()}_${filename}`;
+      const safeFilename = filename.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^[._-]+/, '') || 'document';
+      const key = `${folder.replace(/[^a-zA-Z0-9/_-]/g, '').replace(/^\/*|\/*$/g, '')}/${crypto.randomUUID()}_${safeFilename}`;
 
       const command = new PutObjectCommand({
         Bucket: bucket,
         Key: key,
         ContentType: contentType,
+        ContentLength: contentLength,
       });
 
-      const uploadUrl = await getSignedUrl(client, command, { expiresIn: expiresInSeconds });
+      const uploadUrl = await getSignedUrl(client, command, {
+        expiresIn: expiresInSeconds,
+        signableHeaders: new Set(['host', 'content-length', 'content-type']),
+      });
       const region = env.AWS_REGION || 'ap-south-1';
       const fileUrl = `https://${bucket}.s3.${region}.amazonaws.com/${key}`;
 
@@ -297,6 +276,44 @@ export class S3Util {
     } catch (error: any) {
       logger.error('Failed to generate presigned upload URL:', error);
       throw new Error(`Failed to generate upload URL: ${error.message}`);
+    }
+  }
+
+  static async objectExists(keyOrUrl: string): Promise<boolean> {
+    try {
+      if (!keyOrUrl || !isStoredFile(keyOrUrl)) return false;
+      const client = this.getClient();
+      const bucket = this.getBucket();
+      const key = this.extractKey(keyOrUrl);
+      if (!key) return false;
+      await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+      return true;
+    } catch (error: any) {
+      if (error?.name !== 'NotFound' && error?.$metadata?.httpStatusCode !== 404) {
+        logger.error('Failed to verify S3 resume object:', error);
+      }
+      return false;
+    }
+  }
+
+  static async getObjectMetadata(keyOrUrl: string): Promise<{ size: number; contentType: string } | null> {
+    try {
+      if (!keyOrUrl || !isStoredFile(keyOrUrl)) return null;
+      const client = this.getClient();
+      const result = await client.send(new HeadObjectCommand({
+        Bucket: this.getBucket(),
+        Key: this.extractKey(keyOrUrl),
+      }));
+      return {
+        size: result.ContentLength || 0,
+        contentType: result.ContentType || '',
+      };
+    } catch (error: any) {
+      if (error?.name === 'NotFound' || error?.$metadata?.httpStatusCode === 404) {
+        return null;
+      }
+      logger.error('Failed to inspect S3 object metadata:', error);
+      throw error;
     }
   }
 

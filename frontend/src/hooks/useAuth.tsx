@@ -1,11 +1,20 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
 import { apiFetch } from '../utils/api';
-import { User, UserRole } from '../types';
+import { User, UserRole, isAdminRole } from '../types';
+
+interface LoginResult {
+  success: boolean;
+  error?: string;
+  user?: User;
+  /** Set when a code was emailed and has to be entered to finish signing in. */
+  mfaToken?: string;
+}
 
 interface AuthContextType {
   currentUser: User | null;
   isLoading: boolean;
-  login: (email: string, password: string, role?: UserRole) => Promise<{ success: boolean; error?: string; user?: User }>;
+  login: (email: string, password: string) => Promise<LoginResult>;
+  verifyLoginCode: (mfaToken: string, otpCode: string) => Promise<LoginResult>;
   logout: () => void;
   syncUser: () => Promise<void>;
 }
@@ -69,29 +78,33 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return () => window.removeEventListener('auth:logout', handleAuthLogout);
   }, [syncUser]);
 
-  const login = useCallback(async (email: string, password: string, role: UserRole = 'admin') => {
+  const signIn = useCallback(async (path: string, body: object): Promise<LoginResult> => {
     try {
-      const response = await apiFetch('/api/v1/auth/login', {
+      const response = await apiFetch(path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, role }),
+        body: JSON.stringify(body),
       });
-
       const data = await response.json();
 
       if (!response.ok) {
-        let errorMessage = data.error || data.message || 'Login failed';
-        if (data.errors && data.errors.length > 0) {
-          if (typeof data.errors[0] === 'object' && data.errors[0].message) {
-            errorMessage = data.errors[0].message;
-          } else if (typeof data.errors[0] === 'string') {
-            errorMessage = data.errors[0];
-          }
-        }
-        return { success: false, error: errorMessage };
+        return { success: false, error: data.errors?.[0]?.message || data.message || data.error || 'Login failed' };
+      }
+      if (data.data?.require2FA) {
+        return { success: false, mfaToken: data.data.mfaToken };
       }
 
       const { accessToken, refreshToken, sessionId, user: apiUser } = data.data;
+
+      // The main backend signs in every kind of account, so other accounts are turned away here.
+      // This is only for a clear message: the server refuses them on every admin address.
+      if (!isAdminRole(apiUser.role)) {
+        apiFetch('/api/v1/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }).catch(() => {});
+        return { success: false, error: 'This account does not have access to the admin panel.' };
+      }
 
       localStorage.setItem('accessToken', accessToken);
       localStorage.setItem('refreshToken', refreshToken);
@@ -118,19 +131,30 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   }, []);
 
+  const login = useCallback(
+    (email: string, password: string) => signIn('/api/v1/auth/login', { email, password }),
+    [signIn]
+  );
+
+  const verifyLoginCode = useCallback(
+    (mfaToken: string, otpCode: string) => signIn('/api/v1/auth/2fa/verify-login', { mfaToken, otpCode }),
+    [signIn]
+  );
+
   const logout = useCallback(() => {
+    // Started before the token is cleared, so the server can end the session too
+    apiFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => {});
+
     localStorage.removeItem('accessToken');
     localStorage.removeItem('refreshToken');
     localStorage.removeItem('sessionId');
     localStorage.removeItem('superadmin_user');
     setCurrentUser(null);
-
-    apiFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => {});
     window.dispatchEvent(new Event('auth:logout'));
   }, []);
 
   return (
-    <AuthContext.Provider value={{ currentUser, isLoading, login, logout, syncUser }}>
+    <AuthContext.Provider value={{ currentUser, isLoading, login, verifyLoginCode, logout, syncUser }}>
       {children}
     </AuthContext.Provider>
   );

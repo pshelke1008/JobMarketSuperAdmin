@@ -153,4 +153,34 @@ export class OtpStore {
     }
     inMemoryOtpStore.delete(key);
   }
+
+  /** Adds one to a counter and returns the new value. No two callers ever get the same number. */
+  static async increment(key: string, seconds: number): Promise<number> {
+    try {
+      if (redisClient.isOpen && redisClient.isReady) {
+        const [, count] = await redisClient.multi().set(key, '0', { EX: seconds, NX: true }).incr(key).exec();
+        return Number(count);
+      }
+    } catch (err) {
+      logger.warn('Redis counter error, using in-memory store:', err);
+    }
+    const item = inMemoryOtpStore.get(key);
+    const live = item && item.expiresAt > Date.now() ? item : { value: '0', expiresAt: Date.now() + seconds * 1000 };
+    const next = { value: String(Number(live.value) + 1), expiresAt: live.expiresAt };
+    inMemoryOtpStore.set(key, next);
+    return Number(next.value);
+  }
+
+  /** Deletes a key and says whether it was there, so only one caller can use it up. */
+  static async take(key: string): Promise<boolean> {
+    let existed = inMemoryOtpStore.delete(key);
+    try {
+      if (redisClient.isOpen && redisClient.isReady) {
+        existed = (await redisClient.del(key)) > 0 || existed;
+      }
+    } catch (err) {
+      logger.warn('Redis delete error, using in-memory store:', err);
+    }
+    return existed;
+  }
 }

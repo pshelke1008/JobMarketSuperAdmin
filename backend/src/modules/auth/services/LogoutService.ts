@@ -9,18 +9,7 @@ export class LogoutService {
     try {
       await client.query('BEGIN');
       
-      await SessionRepository.revokeSession(sessionId, client);
-      
-      await AuditRepository.logAction(
-        'USER_LOGOUT',
-        userId,
-        'Auth',
-        ipAddress,
-        userAgent,
-        { sessionId },
-        client
-      );
-
+      await SessionRepository.revokeSession(sessionId, userId, client);
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK');
@@ -29,6 +18,14 @@ export class LogoutService {
     } finally {
       client.release();
     }
+    await AuditRepository.logAction(
+      'USER_LOGOUT',
+      userId,
+      'Auth',
+      ipAddress,
+      userAgent,
+      { sessionId }
+    );
   }
 
   static async logoutAll(userId: string, currentSessionId?: string, ipAddress?: string, userAgent?: string) {
@@ -37,17 +34,6 @@ export class LogoutService {
       await client.query('BEGIN');
       
       await SessionRepository.revokeAllUserSessions(userId, currentSessionId, client);
-      
-      await AuditRepository.logAction(
-        'USER_LOGOUT_ALL',
-        userId,
-        'Auth',
-        ipAddress,
-        userAgent,
-        { exceptSessionId: currentSessionId },
-        client
-      );
-
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK');
@@ -56,5 +42,13 @@ export class LogoutService {
     } finally {
       client.release();
     }
+    await AuditRepository.logAction(
+      'USER_LOGOUT_ALL',
+      userId,
+      'Auth',
+      ipAddress,
+      userAgent,
+      { exceptSessionId: currentSessionId }
+    );
   }
 }

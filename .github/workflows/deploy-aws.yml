@@ -45,54 +45,6 @@ jobs:
           npm ci
           npm run build
 
-  deploy-backend:
-    name: Deploy SuperAdmin Backend to ECR & ECS
-    # Deploys run only when started by hand: Actions > this workflow > Run workflow.
-    if: github.event_name == 'workflow_dispatch'
-    needs: verify
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ap-south-1
-
-      - name: Login to Amazon ECR
-        id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Build & Push Docker Image
-        env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          ECR_REPOSITORY: jobmarket-superadmin-backend
-          IMAGE_TAG: ${{ github.sha }}
-        run: |
-          cd backend
-          docker build --platform linux/amd64 \
-            -t "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" \
-            -t "$ECR_REGISTRY/$ECR_REPOSITORY:latest" .
-          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
-          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:latest"
-
-      - name: Force ECS Rolling Deployment
-        run: |
-          aws ecs update-service \
-            --cluster jobmarket-cluster \
-            --service jobmarket-superadmin-service \
-            --force-new-deployment \
-            --region ap-south-1
-          aws ecs wait services-stable \
-            --cluster jobmarket-cluster \
-            --services jobmarket-superadmin-service \
-            --region ap-south-1
-
   deploy-frontend:
     name: Deploy SuperAdmin Frontend to S3 & CloudFront
     # Deploys run only when started by hand: Actions > this workflow > Run workflow.

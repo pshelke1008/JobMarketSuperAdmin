@@ -1,4 +1,7 @@
-export type UserRole = 'candidate' | 'employer' | 'admin' | 'recruiter';
+export type UserRole = 'candidate' | 'employer' | 'admin' | 'superadmin' | 'super_admin' | 'recruiter';
+
+export const isAdminRole = (role?: string | null): boolean =>
+  ['admin', 'superadmin', 'super_admin'].includes((role || '').toLowerCase().trim());
 export type JobType = 'Full-Time' | 'Part-Time' | 'Contract' | 'Apprenticeship' | 'Freelance';
 export type WorkMode = 'Remote' | 'Onsite' | 'Hybrid';
 export type ApplicationStatus = 'applied' | 'reviewed' | 'shortlisted' | 'rejected';

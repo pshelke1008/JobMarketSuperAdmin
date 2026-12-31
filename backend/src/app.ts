@@ -9,14 +9,17 @@ import authRoutes from './modules/auth/routes/authRoutes';
 import supportRouter, { adminSupportRouter } from './modules/support/routes/supportRoutes';
 import { adminAdvertisementRouter } from './modules/advertisements/routes/advertisementRoutes';
 import jobReportRoutes from './modules/jobs/routes/jobReportRoutes';
+import { corsOptions } from './middlewares/corsOptions';
+import { getTrustedProxyCount } from './utils/clientIp';
 import { errorHandler } from './middlewares/errorHandler';
 
 const app = express();
 
-app.set('trust proxy', true);
+// Only the proxies we run may say who the visitor is
+app.set('trust proxy', getTrustedProxyCount());
 
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
-app.use(cors({ origin: (origin, cb) => cb(null, true), credentials: true }));
+app.use(cors(corsOptions));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 

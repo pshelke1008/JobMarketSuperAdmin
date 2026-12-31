@@ -49,9 +49,9 @@ export const maintenanceMiddleware = async (req: Request, res: Response, next: N
         success: false,
         code: 'MAINTENANCE_MODE',
         error: 'System Under Maintenance',
-        message: 'JobMarket is currently undergoing scheduled system maintenance. Please try again shortly.',
+        message: 'GreatKaam is currently undergoing scheduled system maintenance. Please try again shortly.',
         contact: {
-          email: settings.support_email || 'support@csnjobmarket.com',
+          email: settings.support_email || 'support@greatkaam.com',
           phone: settings.contact_number || '+91 240 2554000',
         },
       });

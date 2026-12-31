@@ -3,6 +3,7 @@ import { Outlet, useNavigate, useLocation, Link, Navigate } from 'react-router-d
 import { useAuth } from '../../../hooks/useAuth';
 import { useToast } from '../../../hooks/useToast';
 import { apiFetch } from '../../../utils/api';
+import { isAdminRole } from '../../../types';
 import '../styles/admin.css';
 
 export const AdminLayout: React.FC = () => {
@@ -19,8 +20,7 @@ export const AdminLayout: React.FC = () => {
   // Enforce ADMIN role check on mount and update
   useEffect(() => {
     if (currentUser) {
-      const role = (currentUser.role || '').toLowerCase().trim();
-      if (role !== 'admin') {
+      if (!isAdminRole(currentUser.role)) {
         showToast('Admin privileges required. Please log in as Admin.', 'warning');
       }
     }
@@ -111,8 +111,7 @@ export const AdminLayout: React.FC = () => {
     );
   }
 
-  const userRole = (currentUser.role || '').toLowerCase().trim();
-  if (userRole !== 'admin') {
+  if (!isAdminRole(currentUser.role)) {
     return <Navigate to="/admin/login" replace />;
   }
 
@@ -279,10 +278,10 @@ export const AdminLayout: React.FC = () => {
           <div className="sidebar-brand" onClick={() => navigate('/admin/dashboard')}>
             <img
               src={platformSettings.logo_url || '/logo.png'}
-              alt={platformSettings.platform_name || 'JobMarket'}
+              alt={platformSettings.platform_name || 'GreatKaam'}
               className="sidebar-brand-logo"
               onError={(e) => {
-                // Fallback: hide broken image and show the JM badge
+                // Fallback: hide broken image and show the GK badge
                 e.currentTarget.style.display = 'none';
                 const badge = e.currentTarget.nextElementSibling as HTMLElement;
                 if (badge) badge.style.display = 'flex';
@@ -290,9 +289,9 @@ export const AdminLayout: React.FC = () => {
             />
             {/* Hidden fallback badge — shows only if image fails */}
             <div className="sidebar-logo-badge" style={{ display: 'none' }}>
-              JM
+              GK
             </div>
-            <span className="sidebar-brand-text">{platformSettings.platform_name || 'JobMarket'}</span>
+            <span className="sidebar-brand-text">{platformSettings.platform_name || 'GreatKaam'}</span>
           </div>
           <button className="sidebar-collapse-btn" onClick={() => setCollapsed(!collapsed)} aria-label="Toggle sidebar">
             {collapsed ? (

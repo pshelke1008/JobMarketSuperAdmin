@@ -683,7 +683,7 @@ export const AdminAdvertisementPage: React.FC = () => {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: '1.35rem', fontWeight: '800' }}>Banner Homepage Live Preview</h3>
-                <p style={{ margin: '2px 0 0 0', color: '#64748b', fontSize: '0.85rem' }}>Exact visual rendering on the JobMarket homepage hero section</p>
+                <p style={{ margin: '2px 0 0 0', color: '#64748b', fontSize: '0.85rem' }}>Exact visual rendering on the GreatKaam homepage hero section</p>
               </div>
               <button onClick={() => setPreviewAd(null)} style={{ background: 'none', border: 'none', fontSize: '1.5rem', cursor: 'pointer' }}>✕</button>
             </div>

@@ -1,3 +1,4 @@
+import { randomInt } from 'crypto';
 import bcrypt from 'bcrypt';
 import { AdminRepository } from '../repositories/AdminRepository';
 import { UserRepository } from '../../auth/repositories/UserRepository';
@@ -11,6 +12,14 @@ import { PushNotificationService } from '../../notifications/services/PushNotifi
 import { logger } from '../../../utils/logger';
 import { S3Util } from '../../../utils/s3';
 import { CacheService } from '../../../utils/redisCache';
+import { SessionRepository } from '../../auth/repositories/SessionRepository';
+import { assertCanManageAccount } from './adminAccountGuard';
+
+/** A one-time password an admin can read out. No look-alike characters. */
+const createTemporaryPassword = (): string => {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  return `Gk#7${Array.from({ length: 12 }, () => alphabet[randomInt(alphabet.length)]).join('')}`;
+};
 
 export class AdminService {
   private static async invalidateJobVisibilityCaches(): Promise<void> {
@@ -60,6 +69,7 @@ export class AdminService {
       if (userResult.rows.length === 0) {
         throw new NotFoundError('User not found');
       }
+      await assertCanManageAccount(adminId, userResult.rows[0], client);
 
       const role = String(userResult.rows[0].role || '').trim().toLowerCase();
       isEmployer = ['employer', 'recruiter'].includes(role);
@@ -94,14 +104,6 @@ export class AdminService {
     if (isEmployer) {
       await this.invalidateJobVisibilityCaches();
     }
-    if (status === 'BLOCKED' || status === 'INACTIVE') {
-      try {
-        await CacheService.invalidatePattern('session:active:*');
-        await CacheService.invalidatePattern('session:revoked_state:*');
-      } catch (error) {
-        logger.warn(`Failed to invalidate session cache for user ${userId}:`, error);
-      }
-    }
     if (status === 'BLOCKED') {
       try {
         await pool.query(
@@ -110,7 +112,7 @@ export class AdminService {
           [
             userId,
             'Account Suspended',
-            'Your account has been suspended by the platform administrator. Please contact support@jobmarket.com if you believe this is an error.',
+            'Your account has been suspended by the platform administrator. Please contact support@greatkaam.com if you believe this is an error.',
             'SYSTEM'
           ]
         );
@@ -140,6 +142,7 @@ export class AdminService {
       if (userResult.rows.length === 0) {
         throw new NotFoundError('User not found');
       }
+      await assertCanManageAccount(adminId, userResult.rows[0], client);
       isEmployer = ['employer', 'recruiter'].includes(
         String(userResult.rows[0].role || '').trim().toLowerCase()
       );
@@ -174,12 +177,18 @@ export class AdminService {
       throw new NotFoundError('User not found');
     }
 
-    const crypto = await import('crypto');
-    const randomChars = crypto.randomBytes(4).toString('hex');
-    const tempPassword = `Jm#${randomChars}${Math.floor(100 + Math.random() * 900)}!`;
-    const hashedPassword = await bcrypt.hash(tempPassword, 12);
+    await assertCanManageAccount(adminId, user);
 
-    await pool.query('UPDATE users SET password_hash = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2', [hashedPassword, userId]);
+    const tempPassword = createTemporaryPassword();
+    const passwordHash = await bcrypt.hash(tempPassword, 12);
+    await clientTransaction(async (client) => {
+      await client.query(
+        'UPDATE users SET password_hash = $1, has_password = TRUE, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+        [passwordHash, userId]
+      );
+      await SessionRepository.revokeAllUserSessions(userId, undefined, client);
+    });
+    await CacheService.invalidate(`user:profile:${userId}`);
     await AuditRepository.logAction('USER_PASSWORD_RESET', adminId, 'Admin', ip, ua, { targetUserId: userId });
 
     return { success: true, tempPassword, message: 'Password successfully reset' };
@@ -565,23 +574,18 @@ export class AdminService {
         
         // Clean up previous S3 logo object if it existed
         if (previousSettings.logo_url) {
-          const oldKey = S3Util.extractKey(previousSettings.logo_url);
-          if (oldKey) {
-            await S3Util.deleteImage(oldKey).catch(() => {});
-          }
+          await S3Util.deleteOwnedFile(previousSettings.logo_url, { kind: 'platformLogo' });
         }
 
         settings.logo_url = s3Url;
       } catch (uploadErr) {
+        if (uploadErr instanceof BadRequestError) throw uploadErr; // Not a safe image
         logger.error('Failed to upload platform logo to S3:', uploadErr);
         // Fallback: continue with existing URL if S3 upload failed
       }
     } else if (settings.logo_url === '' && previousSettings.logo_url) {
       // If logo is reset to default, delete old S3 image
-      const oldKey = S3Util.extractKey(previousSettings.logo_url);
-      if (oldKey) {
-        await S3Util.deleteImage(oldKey).catch(() => {});
-      }
+      await S3Util.deleteOwnedFile(previousSettings.logo_url, { kind: 'platformLogo' });
     }
 
     for (const [key, value] of Object.entries(settings)) {
@@ -630,6 +634,9 @@ export class AdminService {
       }
 
       if (resolutionAction === 'suspend_user') {
+        const target = await client.query('SELECT id, role FROM users WHERE id = $1 FOR UPDATE', [currentReport.reported_user_id]);
+        if (!target.rows[0]) throw new NotFoundError('Reported user not found');
+        await assertCanManageAccount(adminId, target.rows[0], client);
         const userRes = await client.query(
           "UPDATE users SET status = 'BLOCKED', updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING id, role",
           [currentReport.reported_user_id]
@@ -681,19 +688,13 @@ export class AdminService {
       const userId = report.reported_user_id;
       await CacheService.invalidate(`user:profile:${userId}`);
       try {
-        await CacheService.invalidatePattern('session:active:*');
-        await CacheService.invalidatePattern('session:revoked_state:*');
-      } catch (error) {
-        logger.warn(`Failed to invalidate session cache for user ${userId}:`, error);
-      }
-      try {
         await pool.query(
           `INSERT INTO notifications (user_id, title, message, type, read, created_at, updated_at)
            VALUES ($1, $2, $3, $4, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
           [
             userId,
             'Account Suspended',
-            'Your account has been suspended following a report review. Please contact support@jobmarket.com if you believe this is an error.',
+            'Your account has been suspended following a report review. Please contact support@greatkaam.com if you believe this is an error.',
             'SYSTEM'
           ]
         );

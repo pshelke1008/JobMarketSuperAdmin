@@ -1,37 +1,16 @@
+import crypto from 'crypto';
 import bcrypt from 'bcrypt';
 import { pool } from '../../../config/database/pool';
-import { UserRepository } from '../repositories/UserRepository';
+import { User, UserRepository } from '../repositories/UserRepository';
 import { SessionRepository } from '../repositories/SessionRepository';
 import { AuditRepository } from '../repositories/AuditRepository';
 import { generateTokens } from '../../../utils/jwt';
-import { BadRequestError, UnauthorizedError, ForbiddenError } from '../../../errors/AppError';
+import { UnauthorizedError, ForbiddenError, ServiceUnavailableError } from '../../../errors/AppError';
 import { logger } from '../../../utils/logger';
 import { sanitizeUserForResponse } from '../controllers/AuthController';
-import { OtpStore } from '../../../utils/redisCache';
+import { isAdminRole } from '../../../utils/roles';
+import { OneTimeCode } from './OneTimeCode';
 import { EmailService } from './EmailService';
-
-export function isRoleCompatible(userRole: string, requestedRole?: string): boolean {
-  if (!requestedRole) return true;
-
-  const uRole = (userRole || '').toLowerCase().trim();
-  const rRole = (requestedRole || '').toLowerCase().trim();
-
-  if (!uRole || !rRole) return true;
-  if (uRole === rRole) return true;
-
-  const candidateRoles = ['candidate', 'employee', 'worker', 'jobseeker', 'applicant', 'user'];
-  const employerRoles = ['employer', 'recruiter', 'company', 'admin', 'superadmin', 'super_admin', 'hiring_manager', 'hr'];
-
-  if (candidateRoles.includes(uRole) && candidateRoles.includes(rRole)) {
-    return true;
-  }
-
-  if (employerRoles.includes(uRole) && employerRoles.includes(rRole)) {
-    return true;
-  }
-
-  return false;
-}
 
 export class LoginService {
   static async execute(
@@ -50,10 +29,28 @@ export class LoginService {
       throw new UnauthorizedError('Invalid email or password');
     }
 
+    await this.assertAccountCanLogIn(user, ipAddress, userAgent);
+
+    const isPasswordValid = await bcrypt.compare(passwordPlain, user.password_hash);
+    if (!isPasswordValid) {
+      await AuditRepository.logAction('LOGIN_FAILED', user.id, 'Auth', ipAddress, userAgent);
+      throw new UnauthorizedError('Invalid email or password');
+    }
+
+    if (!isAdminRole(user.role)) {
+      await AuditRepository.logAction('ADMIN_LOGIN_REFUSED', user.id, 'Auth', ipAddress, userAgent);
+      throw new ForbiddenError('This account does not have access to the admin panel.', 'ADMIN_REQUIRED');
+    }
+
+    return this.completeLogin(user, ipAddress, userAgent, customDeviceName, reqHeaders);
+  }
+
+  /** Refuses blocked and inactive accounts. */
+  static async assertAccountCanLogIn(user: User, ipAddress?: string, userAgent?: string): Promise<void> {
     if (user.status === 'BLOCKED') {
       await AuditRepository.logAction('LOGIN_BLOCKED', user.id, 'Auth', ipAddress, userAgent);
       throw new ForbiddenError(
-        'Your account has been suspended by the platform administrator. If you believe this is an error, please contact our support team at support@jobmarket.com',
+        'Your account has been suspended by the platform administrator. If you believe this is an error, please contact our support team at support@greatkaam.com',
         'ACCOUNT_BLOCKED'
       );
     }
@@ -64,31 +61,30 @@ export class LoginService {
         'ACCOUNT_INACTIVE'
       );
     }
+  }
 
-    if (role && !isRoleCompatible(user.role, role)) {
-      throw new ForbiddenError('This user does not belong to this role, please change the role');
-    }
-
-    const isPasswordValid = await bcrypt.compare(passwordPlain, user.password_hash);
-    if (!isPasswordValid) {
-      await AuditRepository.logAction('LOGIN_FAILED', user.id, 'Auth', ipAddress, userAgent);
-      throw new UnauthorizedError('Invalid email or password');
-    }
-
+  /**
+   * Finishes a login once the person's identity is proven.
+   * Sends a 2FA code instead of a session when the account has 2FA turned on.
+   */
+  static async completeLogin(
+    user: User,
+    ipAddress?: string,
+    userAgent?: string,
+    customDeviceName?: string,
+    reqHeaders?: any
+  ) {
     // 2FA Verification Check
     if (user.is_two_factor_enabled) {
-      const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
-      const mfaToken = `mfa_${user.id}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+      const mfaToken = crypto.randomBytes(32).toString('hex');
       const redisKey = `2fa:OTP:${mfaToken}`;
 
-      await OtpStore.setEx(redisKey, 600, JSON.stringify({
-        userId: user.id,
-        email: user.email,
-        otp: otpCode,
-        attempts: 0
-      }));
+      const otpCode = await OneTimeCode.create(redisKey, { userId: user.id, email: user.email });
 
-      await EmailService.send2FAOTP(user.email, otpCode, user.name);
+      if (!await EmailService.send2FAOTP(user.email, otpCode, user.name)) {
+        await OneTimeCode.discard(redisKey);
+        throw new ServiceUnavailableError('Two-factor code delivery is unavailable. Please try again later.', 'EMAIL_DELIVERY_FAILED');
+      }
 
       return {
         require2FA: true,

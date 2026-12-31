@@ -7,10 +7,10 @@ import { AdminConfirmationModal } from '../components/AdminConfirmationModal';
 
 export const SettingsPage: React.FC = () => {
   const [settings, setSettings] = useState<Record<string, string>>({
-    platform_name: 'JobMarket',
-    logo: 'JM',
+    platform_name: 'GreatKaam',
+    logo: 'GK',
     logo_url: '',
-    support_email: 'support@csnjobmarket.com',
+    support_email: 'support@greatkaam.com',
     contact_number: '+91 240 2554000',
     maintenance_mode: 'false',
     job_approval_toggle: 'true'
@@ -171,10 +171,10 @@ export const SettingsPage: React.FC = () => {
     setSettings(prev => ({
       ...prev,
       logo_url: '',
-      logo: 'JM'
+      logo: 'GK'
     }));
     if (fileInputRef.current) fileInputRef.current.value = '';
-    showToast('Default JobMarket logo selected. Click "Save Configuration" to apply platform-wide.', 'info');
+    showToast('Default GreatKaam logo selected. Click "Save Configuration" to apply platform-wide.', 'info');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -254,13 +254,13 @@ export const SettingsPage: React.FC = () => {
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '4px' }}>
                     <img
                       src="/logo.svg"
-                      alt="JobMarket Default Logo"
+                      alt="GreatKaam Default Logo"
                       style={{ width: '32px', height: '32px', objectFit: 'contain' }}
                       onError={(e) => {
                         (e.currentTarget as HTMLElement).style.display = 'none';
                       }}
                     />
-                    <span style={{ fontSize: '9px', color: '#64748b', fontWeight: '700', marginTop: '2px' }}>Default JM</span>
+                    <span style={{ fontSize: '9px', color: '#64748b', fontWeight: '700', marginTop: '2px' }}>Default GK</span>
                   </div>
                 )}
               </div>
@@ -389,7 +389,7 @@ export const SettingsPage: React.FC = () => {
                 style={{ width: '100%', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '9px 12px', fontSize: '13px', color: '#0f172a', fontWeight: '500' }} 
                 value={settings.logo || ''} 
                 onChange={e => handleChange('logo', e.target.value)} 
-                placeholder="e.g. JM"
+                placeholder="e.g. GK"
                 required 
               />
             </div>

@@ -3,6 +3,38 @@ import { AuthenticatedRequest } from '../../../middlewares/authMiddleware';
 import { SupportService } from '../services/SupportService';
 import { BadRequestError } from '../../../errors/AppError';
 import { pool } from '../../../config/database/pool';
+import { getClientIp } from '../../../utils/clientIp';
+
+const MAX_SUPPORT_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const SUPPORT_ATTACHMENT_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+]);
+
+function validateSupportAttachment(value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string') {
+    throw new BadRequestError('Attachment data must be a string.');
+  }
+
+  if (value.startsWith('https://')) {
+    throw new BadRequestError('Upload an attachment file instead of providing a URL.');
+  }
+
+  const match = /^data:([^;,]+);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  if (!match || !SUPPORT_ATTACHMENT_TYPES.has(match[1]) || match[2].length % 4 !== 0) {
+    throw new BadRequestError('Attachment must be a supported image or PDF file.');
+  }
+
+  const size = Buffer.from(match[2], 'base64').length;
+  if (size > MAX_SUPPORT_ATTACHMENT_BYTES) {
+    throw new BadRequestError('Attachment size must not exceed 10 MB.');
+  }
+  return value;
+}
 
 export class SupportController {
   // --- USER CONTROLLERS ---
@@ -36,7 +68,7 @@ export class SupportController {
           const userLookup = await pool.query('SELECT name, email, phone FROM users WHERE id = $1', [userId]);
           if (userLookup.rows.length > 0) {
             const u = userLookup.rows[0];
-            if (!finalName) finalName = u.name || 'JobMarket User';
+            if (!finalName) finalName = u.name || 'GreatKaam User';
             if (!finalEmail) finalEmail = u.email || '';
             if (!cleanPhone && u.phone) {
               const uDigits = String(u.phone).replace(/[^0-9]/g, '');
@@ -46,8 +78,8 @@ export class SupportController {
         } catch (_) {}
       }
 
-      if (!finalName) finalName = 'JobMarket User';
-      if (!finalEmail) finalEmail = 'user@jobmarket.com';
+      if (!finalName) finalName = 'GreatKaam User';
+      if (!finalEmail) finalEmail = 'user@greatkaam.com';
 
       if (!finalSubject || !finalDesc) {
         throw new BadRequestError('Please provide a subject title and description');
@@ -64,8 +96,10 @@ export class SupportController {
       if (/mobi/i.test(userAgent)) device = 'Mobile';
       else if (/tablet/i.test(userAgent)) device = 'Tablet';
       
-      const ip_address = (req.headers['x-forwarded-for'] as string || req.socket.remoteAddress || '').split(',')[0].trim();
-      const finalAttachmentBase64 = attachmentBase64 || req.body.attachment || req.body.attachment_url || null;
+      const ip_address = getClientIp(req);
+      const finalAttachmentBase64 = validateSupportAttachment(
+        attachmentBase64 || req.body.attachment || req.body.attachment_url || null
+      );
       const finalAttachmentName = attachmentName || req.body.attachment_name || (finalAttachmentBase64 ? 'attachment.jpg' : null);
 
       const ticket = await SupportService.createTicket({
@@ -140,7 +174,9 @@ export class SupportController {
         throw new BadRequestError('User identification is required to post a message');
       }
 
-      const finalAttachment = attachmentBase64 || attachment || attachment_url || null;
+      const finalAttachment = validateSupportAttachment(
+        attachmentBase64 || attachment || attachment_url || null
+      );
       const finalAttachmentName = attachmentName || attachment_name || (finalAttachment ? 'attachment.jpg' : null);
       let finalMessage = (message || text || '').trim();
 

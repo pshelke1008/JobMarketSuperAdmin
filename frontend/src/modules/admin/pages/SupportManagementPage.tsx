@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { apiFetch } from '../../../utils/api';
 import { useToast } from '../../../hooks/useToast';
 import { AdminConfirmationModal } from '../components/AdminConfirmationModal';
+import { isAdminRole } from '../../../types';
 
 interface SupportTicket {
   id: string;
@@ -279,7 +280,7 @@ export const SupportManagementPage: React.FC = () => {
   const fetchAdminsList = async () => {
     try {
       // Find system admins list from users database list
-      const res = await apiFetch('/api/v1/admin/users?role=admin');
+      const res = await apiFetch('/api/v1/admin/users?role=admin&limit=100');
       const data = await res.json();
       if (data.success) {
         const userList = Array.isArray(data.data) ? data.data : (Array.isArray(data.data?.data) ? data.data.data : []);
@@ -667,7 +668,7 @@ export const SupportManagementPage: React.FC = () => {
               >
                 {tickets.map(t => {
                   const isSelected = selectedTicket?.id === t.id;
-                  const latestSender = t.last_message_sender_role?.toLowerCase() === 'admin'
+                  const latestSender = isAdminRole(t.last_message_sender_role)
                     ? 'Support team'
                     : (t.last_message_sender_name || t.full_name);
                   const latestMessage = t.last_message || t.description || 'No messages yet';
@@ -888,7 +889,7 @@ export const SupportManagementPage: React.FC = () => {
                   </div>
                 ) : messages.length > 0 ? (
                   messages.map(m => {
-                    const isMe = m.sender_role === 'admin' || (m as any).sender === 'admin' || (m as any).sender_type === 'admin' || (selectedTicket && m.sender_id && selectedTicket.user_id && m.sender_id !== selectedTicket.user_id);
+                    const isMe = isAdminRole(m.sender_role) || (m as any).sender === 'admin' || (m as any).sender_type === 'admin' || (selectedTicket && m.sender_id && selectedTicket.user_id && m.sender_id !== selectedTicket.user_id);
                     return (
                       <div
                         key={m.id}

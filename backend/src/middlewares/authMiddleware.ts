@@ -1,16 +1,27 @@
 import { Request, Response, NextFunction } from 'express';
 import { verifyAccessToken, TokenPayload } from '../utils/jwt';
-import { pool } from '../config/database/pool';
+import { checkAccess } from '../modules/auth/services/AccountAccess';
 
 export interface AuthenticatedRequest<P = any, ResBody = any, ReqBody = any, ReqQuery = any> extends Request<P, ResBody, ReqBody, ReqQuery> {
   user?: TokenPayload;
   sessionId?: string;
 }
 
-export const requireAuth = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+const readToken = (req: Request): string | null => {
   const authHeader = req.headers.authorization;
-  const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
+  return authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
+};
 
+const decodeToken = (token: string): TokenPayload | null => {
+  try {
+    return verifyAccessToken(token);
+  } catch {
+    return null;
+  }
+};
+
+export const requireAuth = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  const token = readToken(req);
   if (!token) {
     return res.status(401).json({
       success: false,
@@ -20,96 +31,37 @@ export const requireAuth = async (req: AuthenticatedRequest, res: Response, next
     });
   }
 
-  try {
-    const decoded = verifyAccessToken(token);
-    if (!decoded || (!decoded.id && !decoded.userId)) {
-      return res.status(401).json({
-        success: false,
-        errorCode: 'INVALID_TOKEN',
-        error: 'Invalid or expired authentication token.',
-        message: 'Invalid token'
-      });
-    }
-
-    const sessionId = (decoded.sessionId || req.headers['x-session-id'] || req.headers['x-session-token']) as string;
-    if (sessionId) {
-      const { SessionRepository } = await import('../modules/auth/repositories/SessionRepository');
-      const isRevoked = await SessionRepository.isSessionRevoked(sessionId);
-      if (isRevoked) {
-        return res.status(401).json({
-          success: false,
-          errorCode: 'SESSION_REVOKED',
-          error: 'Session has been revoked or expired. Please sign in again.',
-          message: 'Session revoked'
-        });
-      }
-      req.sessionId = sessionId;
-    }
-
-    // Live account status check — enforces suspension immediately even within token TTL
-    const userId = decoded.id || decoded.userId;
-    if (userId) {
-      try {
-        const { rows } = await pool.query('SELECT status FROM users WHERE id = $1 LIMIT 1', [userId]);
-        if (rows.length > 0) {
-          const status = rows[0].status;
-          if (status === 'BLOCKED') {
-            return res.status(403).json({
-              success: false,
-              errorCode: 'ACCOUNT_BLOCKED',
-              error: 'Your account has been suspended by the platform administrator. Please contact support@jobmarket.com for assistance.',
-              message: 'Your account has been suspended by the platform administrator. Please contact support@jobmarket.com for assistance.'
-            });
-          }
-          if (status === 'INACTIVE') {
-            return res.status(403).json({
-              success: false,
-              errorCode: 'ACCOUNT_INACTIVE',
-              error: 'Your account is currently inactive. Please verify your email to continue.',
-              message: 'Your account is currently inactive. Please verify your email to continue.'
-            });
-          }
-        }
-      } catch (_) {
-        // Non-blocking
-      }
-    }
-
-    req.user = {
-      ...decoded,
-      id: decoded.id || decoded.userId,
-      userId: decoded.userId || decoded.id || ''
-    };
-
-    return next();
-  } catch (err: any) {
+  const decoded = decodeToken(token);
+  if (!decoded) {
     return res.status(401).json({
       success: false,
+      errorCode: 'TOKEN_EXPIRED',
       error: 'Invalid or expired access token. Please sign in again.',
       message: 'Token expired or invalid'
     });
   }
-};
 
-export const optionalAuth = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
-  const authHeader = req.headers.authorization;
-  const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
-
-  if (!token) {
-    return next();
+  const access = await checkAccess(decoded);
+  if (access.allowed === false) {
+    const { httpStatus, errorCode, error, message } = access;
+    return res.status(httpStatus).json({ success: false, errorCode, error, message });
   }
 
-  try {
-    const decoded = verifyAccessToken(token);
-    if (decoded && (decoded.id || decoded.userId)) {
-      req.user = {
-        ...decoded,
-        id: decoded.id || decoded.userId,
-        userId: decoded.userId || decoded.id || ''
-      };
-    }
-  } catch (_) {
-    // Non-blocking: proceed as anonymous guest reporter
+  req.sessionId = access.sessionId;
+  req.user = { ...decoded, id: access.userId, userId: access.userId, role: access.role };
+  return next();
+};
+
+/** Lets guests through. A login that is no longer valid counts as a guest, not as that user. */
+export const optionalAuth = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  const token = readToken(req);
+  const decoded = token ? decodeToken(token) : null;
+  if (!decoded) return next();
+
+  const access = await checkAccess(decoded);
+  if (access.allowed) {
+    req.sessionId = access.sessionId;
+    req.user = { ...decoded, id: access.userId, userId: access.userId, role: access.role };
   }
   return next();
 };

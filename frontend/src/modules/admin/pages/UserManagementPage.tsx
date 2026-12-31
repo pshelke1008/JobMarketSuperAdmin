@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { isAdminRole } from '../../../types';
 import { AdminApiService } from '../services/adminApi';
 import { useToast } from '../../../hooks/useToast';
 import { getInitials } from '../../../utils/helpers';
@@ -385,7 +386,7 @@ export const UserManagementPage: React.FC = () => {
                     <td>{u.email}</td>
                     <td>{u.phone || '—'}</td>
                     <td>
-                      <span className="status-badge" style={{ background: u.role === 'admin' ? '#e0e4ff' : u.role === 'employer' ? '#fef3c7' : '#d1fae5', color: u.role === 'admin' ? '#1a2eb8' : u.role === 'employer' ? '#b45309' : '#047857' }}>
+                      <span className="status-badge" style={{ background: isAdminRole(u.role) ? '#e0e4ff' : u.role === 'employer' ? '#fef3c7' : '#d1fae5', color: isAdminRole(u.role) ? '#1a2eb8' : u.role === 'employer' ? '#b45309' : '#047857' }}>
                         {u.role === 'candidate' ? 'Worker' : u.role}
                       </span>
                     </td>

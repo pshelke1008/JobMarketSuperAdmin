@@ -98,7 +98,7 @@ export async function geocodeLocationText(query: string): Promise<ExtractedCoord
     const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(cleaned)}`;
     const res = await fetch(url, {
       signal: controller.signal,
-      headers: { 'User-Agent': 'JobMarketApp/1.0' },
+      headers: { 'User-Agent': 'GreatKaamApp/1.0' },
     });
     clearTimeout(timeoutId);
     if (res.ok) {

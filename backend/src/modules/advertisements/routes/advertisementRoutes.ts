@@ -21,7 +21,7 @@ employerAdvertisementRouter.delete('/advertisements/:id', AdvertisementControlle
 
 // 3. Admin Routes
 export const adminAdvertisementRouter = Router();
-adminAdvertisementRouter.use(requireAuth, requireRole(['admin']));
+adminAdvertisementRouter.use(requireAuth, requireRole(['admin', 'superadmin']));
 adminAdvertisementRouter.get('/advertisements', AdvertisementController.getAllAdminAdvertisements);
 adminAdvertisementRouter.get('/advertisements/pending', AdvertisementController.getPendingAdminAdvertisements);
 adminAdvertisementRouter.get('/advertisements/analytics', AdvertisementController.getAdminAnalytics);

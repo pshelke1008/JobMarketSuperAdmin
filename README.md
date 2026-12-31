@@ -1,13 +1,13 @@
-# SuperAdmin — JobMarket Admin Control Panel
+# SuperAdmin — GreatKaam Admin Control Panel
 
-Standalone admin panel for the JobMarket platform. Fully isolated — can be pushed to its own Git repository and deployed independently.
+Standalone admin panel for the GreatKaam platform. Fully isolated — can be pushed to its own Git repository and deployed independently.
 
 ## Structure
 
 ```
 SuperAdmin/
 ├── frontend/     # Vite + React 19 + TypeScript admin SPA
-└── backend/      # Express + TypeScript admin API server
+└── backend/      # Old admin API server, no longer used
 ```
 
 ---
@@ -28,7 +28,7 @@ npm install
 ```bash
 npm run dev
 # Runs on http://localhost:5174
-# Proxies /api/* → http://localhost:5000 (main backend) or point VITE_API_URL to SuperAdmin backend
+# Proxies /api/* → http://localhost:5000 (main backend)
 ```
 
 ### Production Build
@@ -49,50 +49,15 @@ VITE_API_URL=https://your-backend-url.com
 
 ## Backend
 
-**Tech:** Express · TypeScript · PostgreSQL (pg) · Redis · Firebase Admin · AWS S3
-
-### Setup
-
-```bash
-cd backend
-npm install
-cp .env.example .env
-# Fill in all values in .env
-```
-
-### Development
-
-```bash
-npm run dev
-# Runs on http://localhost:5000
-```
-
-### Production
-
-```bash
-npm start
-```
-
-### Environment Variables
-
-See `.env.example` for all required variables. Key ones:
-
-| Variable | Description |
-|---|---|
-| `PORT` | Server port (default: 5000) |
-| `DATABASE_URL` | PostgreSQL connection string |
-| `JWT_ACCESS_SECRET` | JWT signing secret |
-| `AWS_*` | S3 bucket credentials for logo uploads |
-| `BREVO_API_KEY` | Email service for notifications |
+The admin site uses the main backend (`JobMarketBackend`). Start that one on port
+5000 for local work. The `backend/` folder here is the old separate admin server:
+the site no longer uses it and nothing deploys it.
 
 ## AWS Deployment
 
-The GitHub Actions workflow in `.github/workflows/deploy-aws.yml` deploys this
-repository separately from `JobMarketBackend`. It builds and pushes
-`jobmarket-superadmin-backend` to ECR, updates the
-`jobmarket-superadmin-service` service in `jobmarket-cluster`, and publishes
-the frontend to its private S3 bucket and CloudFront distribution. The backend
-listens on port `5000` and uses `/health` for its health check.
+The GitHub Actions workflow in `.github/workflows/deploy-aws.yml` publishes the
+frontend to its private S3 bucket and CloudFront distribution. The API is deployed
+from `JobMarketBackend`. Deploy that first, because the site needs its admin routes.
 
 The workflow uses IAM access keys (not GitHub OIDC). Add these **repository
 secrets to JobMarketSuperAdmin**:
@@ -104,25 +69,16 @@ secrets to JobMarketSuperAdmin**:
 | `ADMIN_S3_BUCKET` | Admin frontend bucket name from Terraform output `s3_admin_bucket` |
 | `ADMIN_CLOUDFRONT_DISTRIBUTION_ID` | Admin distribution ID from `cloudfront_admin_distribution_id` |
 
-Scope the IAM user's permissions to the SuperAdmin ECR repository, ECS service,
-admin S3 bucket, and admin CloudFront distribution. ECR authorization uses
-`ecr:GetAuthorizationToken` on `*`; image push actions should be scoped to
-`jobmarket-superadmin-backend`. ECS needs `UpdateService` and `DescribeServices`
-on `jobmarket-superadmin-service`. Frontend deployment needs bucket
-list/object write and delete permissions, plus CloudFront invalidation on the
-admin distribution.
+The IAM user needs bucket list, object write and delete permissions, plus
+CloudFront invalidation on the admin distribution.
 
-Before deploying, enable both `enable_admin_frontend` and
-`enable_admin_backend` in Terraform and apply the infrastructure. Populate the
-`jobmarket/production/superadmin-backend` Secrets Manager secret with the real
-database URL and strong JWT secrets; replace the initial
-`REPLACE_WITH_RDS_SECRET` placeholder. Set any required email, Firebase, Redis,
-and Kafka credentials there as well. The Admin CloudFront distribution routes
-`/api/*` through the ALB to the dedicated SuperAdmin target group; the
-frontend therefore uses same-origin API URLs.
+Before deploying, apply the `terraform-greatkaam` folder with
+`enable_admin_backend = false`. It creates the IAM user
+`greatkaam-prod-github-deploy-superadmin`, and its admin CloudFront distribution
+sends `/api/*` to the main backend, so the site uses same-origin API URLs.
 
-Push to `main` or `production` to deploy automatically, or run the workflow
-manually with `workflow_dispatch`. The AWS resources and GitHub repository
+Deploys run only when you start the workflow by hand (Actions > this workflow >
+Run workflow). The AWS resources and GitHub repository
 secrets must exist before starting the workflow.
 
 ---
@@ -131,7 +87,7 @@ secrets must exist before starting the workflow.
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/api/v1/auth/login` | Admin login (role=admin required) |
+| `POST` | `/api/v1/auth/login` | Login (the site turns away accounts that are not admins) |
 | `GET` | `/api/v1/admin/dashboard` | Dashboard statistics |
 | `GET` | `/api/v1/admin/users` | List all users |
 | `GET` | `/api/v1/admin/jobs` | List all jobs |

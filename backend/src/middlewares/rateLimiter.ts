@@ -1,149 +1,127 @@
-import { Request, Response, NextFunction } from 'express';
+import { Request, Response, NextFunction, RequestHandler } from 'express';
+import crypto from 'crypto';
 import { redisClient } from '../config/redis';
 import { logger } from '../utils/logger';
+import { getClientNetwork } from '../utils/clientIp';
 
-// Resilient Sliding Window In-Memory Store
-interface SlidingWindowRecord {
-  timestamps: number[];
-  lastSeen: number;
+interface Limit {
+  /** Part of the stored key, so two limits never share a counter. */
+  name: string;
+  max: number;
+  /** What is being counted. Returning nothing skips this limit for the request. */
+  key: (req: Request) => string | null | undefined;
 }
 
-const inMemoryStore = new Map<string, SlidingWindowRecord>();
+const MINUTE = 60;
+const HOUR = 60 * MINUTE;
 
-// Periodic in-memory garbage collector to prevent memory leaks (every 2 minutes)
+const memoryCounters = new Map<string, { count: number; resetAt: number }>();
+
 setInterval(() => {
   const now = Date.now();
-  const maxAge = 10 * 60 * 1000;
-  for (const [key, record] of inMemoryStore.entries()) {
-    if (now - record.lastSeen > maxAge) {
-      inMemoryStore.delete(key);
-    }
+  for (const [key, counter] of memoryCounters) {
+    if (counter.resetAt <= now) memoryCounters.delete(key);
   }
-}, 120000).unref();
+}, 2 * MINUTE * 1000).unref();
 
-export const extractClientIp = (req: Request): string => {
-  const cfIp = req.headers['cf-connecting-ip'];
-  if (typeof cfIp === 'string' && cfIp.trim()) return cfIp.trim();
-
-  const realIp = req.headers['x-real-ip'];
-  if (typeof realIp === 'string' && realIp.trim()) return realIp.trim();
-
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    const first = forwarded.split(',')[0].trim();
-    if (first) return first;
+const countInMemory = (key: string, windowSeconds: number): { count: number; retryAfter: number } => {
+  const now = Date.now();
+  let counter = memoryCounters.get(key);
+  if (!counter || counter.resetAt <= now) {
+    counter = { count: 0, resetAt: now + windowSeconds * 1000 };
+    memoryCounters.set(key, counter);
   }
-
-  return (
-    req.ip ||
-    req.socket?.remoteAddress ||
-    '127.0.0.1'
-  );
+  counter.count += 1;
+  return { count: counter.count, retryAfter: Math.max(1, Math.ceil((counter.resetAt - now) / 1000)) };
 };
 
-export const rateLimiter = (prefix: string, maxRequests: number, windowSeconds: number) => {
-  return async (req: Request, res: Response, next: NextFunction) => {
-    // 1. Bypass CORS preflight requests completely
-    if (req.method === 'OPTIONS') {
-      return next();
+/** Counts one request. Redis shares the counter between servers; memory takes over if Redis is down. */
+const countRequest = async (key: string, windowSeconds: number) => {
+  if (redisClient.isOpen && redisClient.isReady) {
+    try {
+      const [, count, ttl] = await redisClient.multi()
+        .set(key, '0', { EX: windowSeconds, NX: true })
+        .incr(key)
+        .ttl(key)
+        .exec();
+      return { count: Number(count), retryAfter: Math.max(1, Number(ttl)) };
+    } catch (error) {
+      logger.error('Rate limit store failed; counting in memory instead:', error);
     }
+  }
+  return countInMemory(key, windowSeconds);
+};
 
-    // 2. Bypass health check endpoints
-    const path = req.path || req.originalUrl || '';
-    if (path === '/health' || path === '/api/health' || path === '/api/v1/health') {
-      return next();
-    }
-
-    const clientIp = extractClientIp(req);
-
-    // 3. In local development, loopback traffic gets generous headroom
-    const isLoopback = clientIp === '127.0.0.1' || clientIp === '::1' || clientIp === '::ffff:127.0.0.1' || clientIp === 'localhost';
-    const effectiveMax = isLoopback && process.env.NODE_ENV !== 'production'
-      ? Math.max(maxRequests, 1000)
-      : maxRequests;
-
-    const key = `ratelimit:${prefix}:${clientIp}`;
-    const now = Date.now();
-    const windowMs = windowSeconds * 1000;
-    const windowStart = now - windowMs;
-
-    // 4. Primary: Redis Atomic Sliding Window Log (ZSET)
-    if (redisClient.isOpen && redisClient.isReady) {
-      try {
-        const uniqueMember = `${now}:${Math.random().toString(36).substring(2, 7)}`;
-        
-        const multi = redisClient.multi();
-        multi.zRemRangeByScore(key, 0, windowStart);
-        multi.zAdd(key, { score: now, value: uniqueMember });
-        multi.zCard(key);
-        multi.expire(key, windowSeconds + 5);
-
-        const results = await multi.exec();
-        const currentCount = Number(results[2] || 0);
-
-        const remaining = Math.max(0, effectiveMax - currentCount);
-        res.setHeader('RateLimit-Limit', String(effectiveMax));
-        res.setHeader('RateLimit-Remaining', String(remaining));
-        res.setHeader('RateLimit-Reset', String(windowSeconds));
-
-        if (currentCount > effectiveMax) {
-          logger.warn(`Rate limit exceeded for IP: ${clientIp} on ${prefix} (${currentCount}/${effectiveMax})`);
-          res.setHeader('Retry-After', String(windowSeconds));
+export const rateLimit = (group: string, windowSeconds: number, limits: Limit[]): RequestHandler =>
+  async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method === 'OPTIONS') return next();
+    try {
+      for (const limit of limits) {
+        const subject = limit.key(req);
+        if (!subject) continue;
+        // Hashed so that email addresses are not left readable in Redis key names.
+        const digest = crypto.createHash('sha256').update(subject).digest('hex').slice(0, 32);
+        const { count, retryAfter } = await countRequest(`ratelimit:${group}:${limit.name}:${digest}`, windowSeconds);
+        if (count > limit.max) {
+          if (count === limit.max + 1) logger.warn(`Rate limit reached: ${group} by ${limit.name}`);
+          const wait = retryAfter > 90 ? `${Math.ceil(retryAfter / 60)} minutes` : `${retryAfter} seconds`;
+          const message = `Too many attempts. Please try again in ${wait}.`;
+          res.setHeader('Retry-After', String(retryAfter));
           return res.status(429).json({
             success: false,
-            error: `Too many requests. Please wait ${windowSeconds} seconds before trying again.`,
-            message: `Too many requests. Please wait ${windowSeconds} seconds before trying again.`,
-            retryAfter: windowSeconds,
+            errorCode: 'RATE_LIMIT_EXCEEDED',
+            error: message,
+            message,
+            retryAfter,
             data: null,
-            errors: ['RATE_LIMIT_EXCEEDED']
+            errors: ['RATE_LIMIT_EXCEEDED'],
           });
         }
-
-        return next();
-      } catch (redisErr) {
-        logger.error('Redis sliding window error, failing over to in-memory store:', redisErr);
       }
+    } catch (error) {
+      return next(error);
     }
-
-    // 5. Fallback: In-Memory Sliding Window Log
-    try {
-      let record = inMemoryStore.get(key);
-      if (!record) {
-        record = { timestamps: [], lastSeen: now };
-        inMemoryStore.set(key, record);
-      }
-
-      record.timestamps = record.timestamps.filter(ts => ts > windowStart);
-      record.lastSeen = now;
-
-      const currentCount = record.timestamps.length + 1;
-      const remaining = Math.max(0, effectiveMax - currentCount);
-
-      res.setHeader('RateLimit-Limit', String(effectiveMax));
-      res.setHeader('RateLimit-Remaining', String(remaining));
-      res.setHeader('RateLimit-Reset', String(windowSeconds));
-
-      if (record.timestamps.length >= effectiveMax) {
-        const oldest = record.timestamps[0] || windowStart;
-        const retryAfter = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
-
-        logger.warn(`In-memory rate limit exceeded for IP: ${clientIp} on ${prefix} (${record.timestamps.length}/${effectiveMax})`);
-        res.setHeader('Retry-After', String(retryAfter));
-        return res.status(429).json({
-          success: false,
-          error: `Too many requests. Please wait ${retryAfter} seconds before trying again.`,
-          message: `Too many requests. Please wait ${retryAfter} seconds before trying again.`,
-          retryAfter,
-          data: null,
-          errors: ['RATE_LIMIT_EXCEEDED']
-        });
-      }
-
-      record.timestamps.push(now);
-      return next();
-    } catch (inMemErr) {
-      logger.error('In-memory rate limiter fail-open error:', inMemErr);
-      return next();
-    }
+    return next();
   };
+
+const ip = (max: number): Limit => ({ name: 'ip', max, key: getClientNetwork });
+
+const emailOf = (req: Request): string | null => {
+  const email = req.body?.email;
+  return typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : null;
 };
+const userIdOf = (req: any): string | null =>
+  req.user?.userId || req.user?.id || (req.headers['x-user-id'] as string) || null;
+
+const account = (max: number): Limit => ({ name: 'account', max, key: emailOf });
+const user = (max: number): Limit => ({ name: 'user', max, key: userIdOf });
+
+/**
+ * The IP limits are much higher than the account ones on purpose: Indian mobile networks put many
+ * people behind one address.
+ */
+export const loginLimiter = rateLimit('login', 15 * MINUTE, [
+  ip(100),
+  {
+    name: 'account-ip',
+    max: 10,
+    key: (req) => {
+      const email = emailOf(req);
+      return email && `${email}|${getClientNetwork(req)}`;
+    },
+  },
+  account(50),
+]);
+export const checkCodeLimiter = rateLimit('check-code', 15 * MINUTE, [
+  ip(150),
+  account(20),
+  {
+    name: 'mfa-token',
+    max: 10,
+    key: (req) => (typeof req.body?.mfaToken === 'string' ? req.body.mfaToken : null),
+  },
+]);
+export const refreshLimiter = rateLimit('refresh', 15 * MINUTE, [ip(600)]);
+export const supportTicketLimiter = rateLimit('support-ticket', HOUR, [ip(40), account(8), user(8)]);
+export const supportReplyLimiter = rateLimit('support-reply', HOUR, [user(60), ip(200)]);
+export const adminActionLimiter = rateLimit('admin-action', MINUTE, [user(30)]);

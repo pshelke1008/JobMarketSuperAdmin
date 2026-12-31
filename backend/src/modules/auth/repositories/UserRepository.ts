@@ -24,6 +24,9 @@ export interface User {
   preferred_shift?: string;
   requires_bus?: boolean;
   requires_accommodation?: boolean;
+  requiresAccommodation?: boolean;
+  available_in_days?: number;
+  availableInDays?: number;
   is_resume_public?: boolean;
   resume?: any;
   experience?: any[];
@@ -35,6 +38,14 @@ export interface User {
   google_id?: string;
   auth_provider?: string;
 }
+
+/** Google sign-ups get a random password they never see, so they count as having none. */
+export const userHasPassword = (user: any): boolean => {
+  if (!user || user.has_password === false || user.hasPassword === false) return false;
+  // A profile read without its hash carries the answer in has_password instead.
+  if (user.password_hash === undefined) return user.has_password === true;
+  return Boolean(user.password_hash) && !String(user.password_hash).startsWith('google_');
+};
 
 export class UserRepository {
   static async createUser(userData: Partial<User>, client: any = pool): Promise<User> {
@@ -68,12 +79,30 @@ export class UserRepository {
     return result.rows[0] || null;
   }
 
-  static async findById(id: string): Promise<User | null> {
+  /** The password hash and 2FA setting, always read from the database and never cached. */
+  static async findCredentials(id: string): Promise<{
+    id: string; email: string; name: string; role: string; status: string;
+    password_hash: string; is_two_factor_enabled: boolean; hasPassword: boolean;
+  } | null> {
+    const { rows } = await pool.query(
+      `SELECT id, email, name, role, status, password_hash, has_password,
+              COALESCE(is_two_factor_enabled, false) AS is_two_factor_enabled
+       FROM users WHERE id = $1`,
+      [id]
+    );
+    return rows[0] ? { ...rows[0], hasPassword: userHasPassword(rows[0]) } : null;
+  }
+
+  /** The profile, cached for 15 minutes. The password hash is left out so that it never reaches the cache. */
+  static async findById(id: string): Promise<Omit<User, 'password_hash'> | null> {
     return CacheService.getOrSet(`user:profile:${id}`, 900, async () => {
       const query = `
-        SELECT id, email, password_hash, name, phone, role, company_name, gst_number, aadhaar_verified, 
+        SELECT id, email, name, phone, role, company_name, gst_number, aadhaar_verified,
+               (COALESCE(has_password, TRUE) AND password_hash IS NOT NULL AND password_hash NOT LIKE 'google\\_%') AS has_password,
+               auth_provider,
                trade_specialization, status, created_at, updated_at, headline, location, bio, midc_zone, skills, 
                preferred_shift, requires_bus, requires_accommodation, resume, experience, education, profile_picture_url,
+               COALESCE(available_in_days, 0) as available_in_days,
                COALESCE(is_resume_public, true) as is_resume_public,
                COALESCE(is_two_factor_enabled, false) as is_two_factor_enabled
         FROM users 
@@ -82,6 +111,8 @@ export class UserRepository {
       const result = await pool.query(query, [id]);
       if (result.rows.length === 0) return null;
       const user = result.rows[0] as User;
+      user.available_in_days = Number(user.available_in_days ?? 0);
+      user.availableInDays = Number(user.available_in_days ?? 0);
       user.resume = safeJsonParse(user.resume, null);
       user.experience = safeJsonParse(user.experience, []);
       user.education = safeJsonParse(user.education, []);
@@ -90,8 +121,8 @@ export class UserRepository {
       if (user.role === 'employer') {
         try {
           const compRes = await pool.query(
-            'SELECT * FROM companies WHERE employer_id = $1 OR name ILIKE $2 LIMIT 1;',
-            [id, user.company_name || user.name]
+            'SELECT * FROM companies WHERE employer_id = $1 LIMIT 1;',
+            [id]
           );
           if (compRes.rows.length > 0) {
             const comp = compRes.rows[0];
@@ -221,6 +252,10 @@ export class UserRepository {
       requiresBus: 'requires_bus',
       requires_accommodation: 'requires_accommodation',
       requiresAccommodation: 'requires_accommodation',
+      available_in_days: 'available_in_days',
+      availableInDays: 'available_in_days',
+      available_days: 'available_in_days',
+      availability_days: 'available_in_days',
       is_resume_public: 'is_resume_public',
       isResumePublic: 'is_resume_public',
       resume: 'resume',
@@ -248,6 +283,10 @@ export class UserRepository {
           fieldsToUpdate.push(`${dbColumn} = $${paramIndex++}::jsonb`);
           const jsonVal = typeof value === 'string' ? value : JSON.stringify(value);
           values.push(value ? jsonVal : null);
+        } else if (dbColumn === 'available_in_days') {
+          fieldsToUpdate.push(`${dbColumn} = $${paramIndex++}`);
+          const parsedDays = Math.max(0, parseInt(String(value), 10) || 0);
+          values.push(parsedDays);
         } else {
           fieldsToUpdate.push(`${dbColumn} = $${paramIndex++}`);
           values.push(value);
@@ -258,7 +297,7 @@ export class UserRepository {
     if (fieldsToUpdate.length === 0) {
       const user = await this.findById(userId);
       if (!user) throw new Error('User not found');
-      return user;
+      return user as User;
     }
 
     fieldsToUpdate.push(`updated_at = CURRENT_TIMESTAMP`);
@@ -273,16 +312,24 @@ export class UserRepository {
     const result = await client.query(query, values);
     const updatedUser = result.rows[0];
 
+    if (updatedUser) {
+      updatedUser.available_in_days = Number(updatedUser.available_in_days ?? 0);
+      updatedUser.availableInDays = Number(updatedUser.available_in_days ?? 0);
+      updatedUser.resume = safeJsonParse(updatedUser.resume, null);
+      updatedUser.experience = safeJsonParse(updatedUser.experience, []);
+      updatedUser.education = safeJsonParse(updatedUser.education, []);
+      updatedUser.skills = safeJsonParse(updatedUser.skills, []);
+    }
+
     // If user is employer, sync logo and company name to companies table and active jobs in real-time
     if (updatedUser && (updatedUser.role === 'employer' || updatedUser.role === 'admin')) {
       const newLogo = updatedUser.profile_picture_url;
-      const newCompName = updatedUser.company_name;
       const newIndustry = updatedUser.trade_specialization;
 
-      if (newLogo) {
+      if (newLogo && !String(newLogo).startsWith('data:')) {
         await pool.query(
-          'UPDATE companies SET logo = $1, updated_at = CURRENT_TIMESTAMP WHERE employer_id = $2 OR name ILIKE $3;',
-          [newLogo, userId, newCompName || '']
+          'UPDATE companies SET logo = $1, updated_at = CURRENT_TIMESTAMP WHERE employer_id = $2;',
+          [newLogo, userId]
         ).catch(() => {});
         await pool.query(
           'UPDATE jobs SET company_logo = $1 WHERE employer_id = $2;',
@@ -292,8 +339,8 @@ export class UserRepository {
 
       if (newIndustry) {
         await pool.query(
-          'UPDATE companies SET industry = $1, updated_at = CURRENT_TIMESTAMP WHERE (employer_id = $2 OR name ILIKE $3) AND (industry IS NULL OR industry = \'\' OR industry = \'Industrial Manufacturing\');',
-          [newIndustry, userId, newCompName || '']
+          'UPDATE companies SET industry = $1, updated_at = CURRENT_TIMESTAMP WHERE employer_id = $2 AND (industry IS NULL OR industry = \'\' OR industry = \'Industrial Manufacturing\');',
+          [newIndustry, userId]
         ).catch(() => {});
       }
 
@@ -304,47 +351,61 @@ export class UserRepository {
 
     await CacheService.invalidate(`user:profile:${userId}`);
     await CacheService.invalidate(`user:profile:${userId.toLowerCase()}`);
-    await CacheService.invalidate('cache:candidates:all');
     return updatedUser;
   }
 
-  static async getAllCandidates(): Promise<any[]> {
-    return CacheService.getOrSet('cache:candidates:all', 30, async () => {
-      const query = `
-        SELECT id, email, name, phone, role, status, created_at, updated_at,
-               headline, location, skills, preferred_shift, requires_bus,
-               requires_accommodation, resume, experience, education, profile_picture_url,
-               trade_specialization as "tradeSpecialization",
-               aadhaar_verified as "aadhaarVerified",
-               COALESCE(is_resume_public, true) as "isResumePublic"
-        FROM users
-        WHERE LOWER(role) = 'candidate'
-        ORDER BY created_at DESC, name ASC;
-      `;
-      const result = await pool.query(query);
-      return result.rows.map(row => ({
-        id: row.id,
-        email: row.email,
-        name: row.name,
-        phone: row.phone,
-        role: row.role,
-        status: row.status,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-        headline: row.headline,
-        location: row.location,
-        skills: row.skills,
-        preferredShift: row.preferred_shift,
-        requiresBus: row.requires_bus,
-        requiresAccommodation: row.requires_accommodation,
-        isResumePublic: row.isResumePublic !== false,
-        resume: safeJsonParse(row.resume, null),
-        experience: safeJsonParse(row.experience, []),
-        education: safeJsonParse(row.education, []),
-        profilePictureUrl: row.profile_picture_url,
-        tradeSpecialization: row.tradeSpecialization,
-        aadhaarVerified: !!row.aadhaarVerified
-      }));
-    });
+  /**
+   * Candidate directory for employers. Contact details and resume links are left out on purpose:
+   * employers get those through an application, or through the resume endpoint, which checks access.
+   */
+  static async getCandidatePage(
+    options: { page: number; limit: number; maxAvailableInDays?: number }
+  ): Promise<{ candidates: any[]; total: number }> {
+    const { page, limit, maxAvailableInDays } = options;
+    const where = `LOWER(role) = 'candidate' AND ($1::numeric IS NULL OR COALESCE(available_in_days, 0) <= $1::numeric)`;
+    const filterValues = [maxAvailableInDays ?? null];
+
+    const [countResult, result] = await Promise.all([
+      pool.query(`SELECT COUNT(*)::int AS total FROM users WHERE ${where};`, filterValues),
+      pool.query(
+        `SELECT id, name, role, status, created_at, updated_at,
+                headline, location, skills, preferred_shift, requires_bus,
+                requires_accommodation, experience, education, profile_picture_url,
+                COALESCE(available_in_days, 0) as available_in_days,
+                trade_specialization, aadhaar_verified,
+                COALESCE(is_resume_public, true) as is_resume_public,
+                (resume IS NOT NULL AND resume::text NOT IN ('null', '""', '{}')) as has_resume
+         FROM users
+         WHERE ${where}
+         ORDER BY created_at DESC, id ASC
+         LIMIT $2 OFFSET $3;`,
+        [...filterValues, limit, (page - 1) * limit]
+      ),
+    ]);
+
+    const candidates = result.rows.map((row: any) => ({
+      id: row.id,
+      name: row.name,
+      role: row.role,
+      status: row.status,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      headline: row.headline,
+      location: row.location,
+      skills: row.skills,
+      preferredShift: row.preferred_shift,
+      requiresBus: row.requires_bus,
+      requiresAccommodation: row.requires_accommodation,
+      availableInDays: Number(row.available_in_days),
+      available_in_days: Number(row.available_in_days),
+      isResumePublic: row.is_resume_public,
+      hasResume: row.is_resume_public && row.has_resume,
+      experience: safeJsonParse(row.experience, []),
+      education: safeJsonParse(row.education, []),
+      profilePictureUrl: row.profile_picture_url,
+      tradeSpecialization: row.trade_specialization,
+      aadhaarVerified: !!row.aadhaar_verified,
+    }));
+    return { candidates, total: countResult.rows[0].total };
   }
 }

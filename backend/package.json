@@ -1,7 +1,7 @@
 {
   "name": "superadmin-backend",
   "version": "1.0.0",
-  "description": "SuperAdmin Backend Service for JobMarket Admin Panel",
+  "description": "SuperAdmin Backend Service for GreatKaam Admin Panel",
   "main": "src/server.ts",
   "scripts": {
     "dev": "npx tsx watch src/server.ts",

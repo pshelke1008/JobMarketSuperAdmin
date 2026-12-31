@@ -1,17 +1,14 @@
 import { Router } from 'express';
 import { AdminController } from '../controllers/AdminController';
 import { requireAuth } from '../../../middlewares/authMiddleware';
-import { requireRole } from '../../../middlewares/rbacMiddleware';
-import { rateLimiter } from '../../../middlewares/rateLimiter';
+import { requireRole, requireSuperAdmin } from '../../../middlewares/rbacMiddleware';
+import { adminActionLimiter } from '../../../middlewares/rateLimiter';
 
 const router = Router();
 
 // Apply auth and admin role check on all admin routes
 router.use(requireAuth);
 router.use(requireRole(['admin', 'superadmin', 'super_admin']));
-
-// Rate limiter for sensitive administration actions (30 reqs per minute)
-const adminActionLimiter = rateLimiter('admin_action', 30, 60);
 
 // Dashboard
 router.get('/dashboard', AdminController.getDashboard);
@@ -56,10 +53,10 @@ router.patch('/reports/:id/resolve', adminActionLimiter, AdminController.resolve
 // Audit logs & System settings
 router.get('/audit', AdminController.listAuditLogs);
 router.get('/settings', AdminController.getSettings);
-router.put('/settings', adminActionLimiter, AdminController.updateSettings);
+router.put('/settings', requireSuperAdmin, adminActionLimiter, AdminController.updateSettings);
 
 // Broadcast Notifications System
 router.get('/broadcast/history', AdminController.getBroadcastHistory);
-router.post('/broadcast', adminActionLimiter, AdminController.broadcastNotifications);
+router.post('/broadcast', requireSuperAdmin, adminActionLimiter, AdminController.broadcastNotifications);
 
 export default router;

@@ -560,7 +560,7 @@ export class AdminRepository {
         type: 'ACCOUNT',
         action: 'USER_REGISTERED',
         module: 'Auth',
-        title: 'User Registered on JobMarket',
+        title: 'User Registered on GreatKaam',
         description: `Account created with role: ${(user.role || 'candidate').toUpperCase()}`,
         timestamp: user.created_at,
         status: 'success'
@@ -842,7 +842,7 @@ export class AdminRepository {
       const query = 'SELECT key, value FROM system_settings;';
       const result = await pool.query(query);
       const settings: Record<string, string> = {
-        platform_name: 'JobMarket',
+        platform_name: 'GreatKaam',
         job_approval_toggle: 'true',
         maintenance_mode: 'false'
       };

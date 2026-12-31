@@ -2,53 +2,19 @@ import { Router } from 'express';
 import { AuthController } from '../controllers/AuthController';
 import { validate } from '../../../middlewares/validate';
 import { requireAuth } from '../../../middlewares/authMiddleware';
-import { rateLimiter } from '../../../middlewares/rateLimiter';
-import {
-  signupSchema,
-  verifyOTPSchema,
-  loginSchema,
-  refreshTokenSchema
-} from '../validators/authValidators';
+import { requireRole } from '../../../middlewares/rbacMiddleware';
+import { checkCodeLimiter, loginLimiter, refreshLimiter } from '../../../middlewares/rateLimiter';
+import { loginSchema, refreshTokenSchema } from '../validators/authValidators';
 
 const router = Router();
 
-// Apply rate limiting specifically for auth endpoints
-const authLimiter = rateLimiter('auth', 20, 60); // 20 requests per minute per IP
+router.post('/login', loginLimiter, validate(loginSchema), AuthController.login);
+router.post('/2fa/verify-login', checkCodeLimiter, AuthController.verify2FALogin);
+router.post('/refresh', refreshLimiter, validate(refreshTokenSchema), AuthController.refresh);
 
-router.post('/signup', authLimiter, validate(signupSchema), AuthController.signup);
-router.post('/verify-otp', authLimiter, validate(verifyOTPSchema), AuthController.verifyOTP);
-router.post('/login', authLimiter, validate(loginSchema), AuthController.login);
-router.post('/google', authLimiter, AuthController.googleAuth);
-router.get('/google/mobile-login', AuthController.googleMobileLogin);
-router.get('/google/callback', AuthController.googleCallback);
-router.post('/refresh', validate(refreshTokenSchema), AuthController.refresh);
-
-// Forgot Password Workflow (Email OTP)
-router.post('/forgot-password', authLimiter, AuthController.forgotPassword);
-router.post('/verify-reset-otp', authLimiter, AuthController.verifyResetOTP);
-router.post('/reset-password', authLimiter, AuthController.resetPassword);
-
-// Protected routes
 router.post('/logout', requireAuth, AuthController.logout);
 router.post('/logout-all', requireAuth, AuthController.logoutAll);
-router.get('/me', requireAuth, AuthController.me);
-router.put('/profile', requireAuth, AuthController.updateProfile);
-router.post('/profile/picture', requireAuth, AuthController.uploadProfilePicture);
-router.delete('/profile/picture', requireAuth, AuthController.deleteProfilePicture);
-router.get('/resume', requireAuth, AuthController.getResume);
-router.get('/resume/signature', requireAuth, AuthController.getResumeSignature);
-router.post('/resume', requireAuth, AuthController.uploadResume);
-router.delete('/resume', requireAuth, AuthController.deleteResume);
-
-// 2FA Routes
-router.post('/2fa/verify-login', authLimiter, AuthController.verify2FALogin);
-router.post('/2fa/toggle', requireAuth, AuthController.toggle2FA);
-
-// Security & Sessions (Protected)
-router.post('/change-password', requireAuth, AuthController.changePassword);
-router.get('/sessions', requireAuth, AuthController.getSessions);
-router.delete('/sessions/:sessionId', requireAuth, AuthController.revokeSession);
-// Public Profile (No Auth required for shared link)
-router.get('/public-profile/:id', AuthController.getPublicProfile);
+router.get('/me', requireAuth, requireRole(['admin', 'superadmin']), AuthController.me);
+router.get('/resume', requireAuth, requireRole(['admin', 'superadmin']), AuthController.getResume);
 
 export default router;

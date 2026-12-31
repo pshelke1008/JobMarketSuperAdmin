@@ -1,5 +1,6 @@
 import { Router, Response } from 'express';
 import { pool } from '../../../config/database/pool';
+import { supportTicketLimiter } from '../../../middlewares/rateLimiter';
 import { optionalAuth, AuthenticatedRequest } from '../../../middlewares/authMiddleware';
 
 const router = Router();
@@ -39,7 +40,7 @@ router.get('/', async (req, res) => {
     `);
     return res.status(200).json({ success: true, data: rows });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: 'Could not load jobs. Please try again.' });
   }
 });
 
@@ -51,7 +52,7 @@ router.get('/:id', async (req, res, next) => {
   }
   try {
     try {
-      const msRes = await fetch(`http://localhost:5003/api/v1/jobs/${rawJobId}`);
+      const msRes = await fetch(`http://localhost:5003/api/v1/jobs/${encodeURIComponent(rawJobId)}`);
       if (msRes.ok) {
         const msData = await msRes.json();
         return res.status(msRes.status).json(msData);
@@ -59,22 +60,20 @@ router.get('/:id', async (req, res, next) => {
     } catch (_) {}
 
     const isUUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(rawJobId);
-    let jobQuery = 'SELECT * FROM jobs WHERE id::text = $1 LIMIT 1';
-    if (isUUID) {
-      jobQuery = 'SELECT * FROM jobs WHERE id = $1 LIMIT 1';
-    }
+    // Anyone can open this address, so only jobs that are live on the website are shown
+    const jobQuery = `SELECT * FROM jobs WHERE ${isUUID ? 'id' : 'id::text'} = $1 AND UPPER(BTRIM(status)) IN ('ACTIVE', 'APPROVED') LIMIT 1`;
     const { rows } = await pool.query(jobQuery, [rawJobId]);
     if (rows.length > 0) {
       return res.status(200).json({ success: true, data: rows[0] });
     }
     return res.status(404).json({ success: false, message: 'Job not found' });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: 'Could not load jobs. Please try again.' });
   }
 });
 
 // POST /api/v1/jobs/:id/report (or /api/jobs/:id/report)
-router.post('/:id/report', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+router.post('/:id/report', optionalAuth, supportTicketLimiter, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const rawJobId = req.params.id;
     const { reasonCategory, description } = req.body;
@@ -167,7 +166,7 @@ router.post('/:id/report', optionalAuth, async (req: AuthenticatedRequest, res: 
     console.error('Error reporting job:', error);
     return res.status(500).json({
       success: false,
-      message: error?.message || 'Failed to submit report. Please try again.'
+      message: 'Failed to submit report. Please try again.'
     });
   }
 });

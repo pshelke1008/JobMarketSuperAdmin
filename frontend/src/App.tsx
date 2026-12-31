@@ -25,7 +25,7 @@ export const App: React.FC = () => {
   return (
     <ToastProvider>
       <AuthProvider>
-        <ErrorBoundary fallbackTitle="JobMarket SuperAdmin Error">
+        <ErrorBoundary fallbackTitle="GreatKaam SuperAdmin Error">
           <Routes>
             {/* Auth */}
             <Route path="/login" element={<AdminLoginPage />} />

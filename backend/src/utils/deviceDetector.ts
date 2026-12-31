@@ -1,3 +1,5 @@
+import { getClientIp } from './clientIp';
+
 export interface DetectedDeviceInfo {
   browser: string;
   os: string;
@@ -7,31 +9,9 @@ export interface DetectedDeviceInfo {
   location: string;
 }
 
-/**
- * Extracts and cleans the real client IP address from request headers.
- */
+/** The visitor's real IP address. */
 export function extractClientIp(req: any): string {
-  const forwarded = req.headers?.['x-forwarded-for'];
-  let ip = '';
-
-  if (forwarded) {
-    const parts = (typeof forwarded === 'string' ? forwarded : forwarded[0] || '').split(',');
-    ip = parts[0].trim();
-  }
-
-  if (!ip) {
-    ip = req.headers?.['x-real-ip'] || req.socket?.remoteAddress || req.ip || '127.0.0.1';
-  }
-
-  // Clean IPv6 localhost or v4 mapped v6
-  if (ip === '::1' || ip === '::ffff:127.0.0.1') {
-    return '127.0.0.1';
-  }
-  if (ip.startsWith('::ffff:')) {
-    return ip.substring(7);
-  }
-
-  return ip;
+  return getClientIp(req);
 }
 
 /**
@@ -57,6 +37,8 @@ export function detectDeviceFromHeaders(
     explicitPlatform.includes('mobile') ||
     explicitPlatform.includes('android') ||
     explicitPlatform.includes('ios') ||
+    lowerUa.includes('greatkaamapp') ||
+    // App versions installed before the rename
     lowerUa.includes('jobmarketapp') ||
     lowerUa.includes('jobmarket mobile') ||
     lowerUa.includes('jobmarket/1.0') ||
@@ -95,7 +77,7 @@ export function detectDeviceFromHeaders(
 
   // 3. Browser / App detection
   if (isMobileApp) {
-    browser = os === 'iOS' || os === 'iPadOS' ? 'JobMarket iOS App' : 'JobMarket Android App';
+    browser = os === 'iOS' || os === 'iPadOS' ? 'iOS' : 'Android';
     deviceType = os === 'iPadOS' ? 'Tablet' : 'Mobile';
   } else if (/edg\//i.test(ua)) {
     browser = 'Microsoft Edge';
@@ -108,15 +90,15 @@ export function detectDeviceFromHeaders(
   } else if (/safari/i.test(ua) && !/chrome|crios|android/i.test(ua)) {
     browser = 'Apple Safari';
   } else {
-    browser = deviceType === 'Desktop' ? 'Google Chrome' : 'JobMarket Android App';
+    browser = deviceType === 'Desktop' ? 'Google Chrome' : 'Android';
   }
 
   // 4. Construct human-readable device name
   let deviceName = '';
   if (explicitDeviceName && explicitDeviceName !== 'Web' && explicitDeviceName !== 'Unknown Device' && explicitDeviceName.length > 2) {
-    deviceName = explicitDeviceName.includes('(') ? explicitDeviceName : `${explicitDeviceName} (${browser})`;
+    deviceName = explicitDeviceName.replace(/\s*\((?:GreatKaam|JobMarket)[^)]*\)/gi, '').trim();
   } else if (isMobileApp) {
-    deviceName = os === 'iOS' ? 'iPhone (JobMarket App)' : 'Android Phone (JobMarket App)';
+    deviceName = os === 'iOS' ? 'Apple iPhone' : 'Android Device';
   } else {
     deviceName = `${browser} on ${os}`;
   }

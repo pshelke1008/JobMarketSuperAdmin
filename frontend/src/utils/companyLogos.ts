@@ -179,6 +179,6 @@ export const PRESET_COMPANY_LOGOS: Record<string, string> = {
  * Get logo URL for any company name
  */
 export function getCompanyLogo(companyName?: string, customColor?: string): string {
-  if (!companyName) return getCompanyLogoDataUrl('Job Market', '#2563EB');
+  if (!companyName) return getCompanyLogoDataUrl('GreatKaam', '#2563EB');
   return PRESET_COMPANY_LOGOS[companyName] || getCompanyLogoDataUrl(companyName, customColor);
 }
