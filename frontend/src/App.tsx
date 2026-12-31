@@ -13,6 +13,7 @@ import { AdminAdvertisementPage } from './modules/admin/pages/AdminAdvertisement
 import { JobsPage } from './modules/admin/pages/JobsPage';
 import { UserManagementPage } from './modules/admin/pages/UserManagementPage';
 import { EmployerManagementPage } from './modules/admin/pages/EmployerManagementPage';
+import { CompanyChecksPage } from './modules/admin/pages/CompanyChecksPage';
 import { WorkerManagementPage } from './modules/admin/pages/WorkerManagementPage';
 import { CategorySkillManagementPage } from './modules/admin/pages/CategorySkillManagementPage';
 import { ReportsPage } from './modules/admin/pages/ReportsPage';
@@ -39,6 +40,7 @@ export const App: React.FC = () => {
               <Route index element={<Navigate to="/admin/dashboard" replace />} />
               <Route path="dashboard" element={<AdminDashboardPage />} />
               <Route path="job-approvals" element={<JobApprovalPage />} />
+              <Route path="companies" element={<CompanyChecksPage />} />
               <Route path="advertisements" element={<AdminAdvertisementPage />} />
               <Route path="jobs" element={<JobsPage />} />
               <Route path="users" element={<UserManagementPage />} />

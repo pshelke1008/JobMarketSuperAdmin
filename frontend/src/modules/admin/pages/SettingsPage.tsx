@@ -379,6 +379,22 @@ export const SettingsPage: React.FC = () => {
                 onChange={e => handleChange('contact_number', e.target.value)} 
               />
             </div>
+
+            <div className="form-group">
+              <label htmlFor="daily-job-limit" className="form-label" style={{ fontWeight: '700', fontSize: '12.5px', color: '#334155', marginBottom: '6px', display: 'block' }}>Jobs an Employer Can Post in 24 Hours</label>
+              <input 
+                id="daily-job-limit"
+                type="number" 
+                min={1}
+                max={1000}
+                step={1}
+                required
+                className="form-input" 
+                style={{ width: '100%', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '9px 12px', fontSize: '13px', color: '#0f172a', fontWeight: '500' }} 
+                value={settings.daily_job_limit ?? '25'} 
+                onChange={e => handleChange('daily_job_limit', e.target.value)} 
+              />
+            </div>
           </div>
 
           <hr style={{ border: 'none', borderBottom: '1px solid #f1f5f9', margin: '2px 0' }} />

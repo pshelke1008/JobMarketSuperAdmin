@@ -41,6 +41,52 @@ export interface Broadcast {
   lastProgressAt: string | null;
 }
 
+export type CompanyView = 'waiting' | 'changes' | 'verified' | 'rejected' | 'all';
+
+/** An employer's company with everything they gave us. */
+export interface CompanyCheck {
+  employer_id: string;
+  name: string;
+  gst_number: string | null;
+  contact_person: string;
+  account_email: string;
+  account_phone: string | null;
+  account_status: string;
+  registered_at: string;
+  logo: string | null;
+  website: string | null;
+  email: string | null;
+  phone: string | null;
+  address: string | null;
+  city: string | null;
+  midc_zone: string | null;
+  industry: string | null;
+  company_type: string | null;
+  description: string | null;
+  verified: boolean;
+  verified_at: string | null;
+  verified_by_name: string | null;
+  rejected_at: string | null;
+  reject_reason: string | null;
+  job_count: number;
+  /** Other companies and accounts with this name, or with the new name that waits. */
+  same_name_count: number;
+  change: {
+    id: string;
+    oldName: string | null;
+    newName: string | null;
+    oldGstNumber: string | null;
+    newGstNumber: string | null;
+    requestedAt: string;
+  } | null;
+}
+
+export interface CompanyList {
+  data: CompanyCheck[];
+  total: number;
+  counts: Record<CompanyView, number>;
+}
+
 export class AdminApiService {
   // Stats
   static async getDashboard() {
@@ -65,12 +111,44 @@ export class AdminApiService {
     return json.data;
   }
 
-  /** How many jobs, advertisements and reports wait for an admin. */
-  static async getPendingCounts(): Promise<{ jobs: number; advertisements: number; reports: number }> {
+  /** How many jobs, advertisements, reports and companies wait for an admin. */
+  static async getPendingCounts(): Promise<{ jobs: number; advertisements: number; reports: number; companies: number }> {
     const res = await apiFetch('/api/v1/admin/pending-counts');
     const json = await res.json();
     if (!res.ok) throw new Error(json.message || 'Failed to fetch the waiting counts');
     return json.data;
+  }
+
+  // Company checks
+  static async getCompanies(params: { view: CompanyView; search?: string; page?: number; limit?: number }): Promise<CompanyList> {
+    const res = await apiFetch(`/api/v1/admin/companies${getQueryString(params)}`);
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.message || 'Failed to fetch the companies');
+    return json.data;
+  }
+
+  private static async decideCompany(path: string, body: Record<string, unknown>): Promise<void> {
+    const res = await apiFetch(`/api/v1/admin/companies/${path}`, { method: 'PATCH', body: JSON.stringify(body) });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.message || 'The company could not be changed');
+  }
+
+  /** Sends what is on the screen, so the server refuses when the employer has changed it since. */
+  static verifyCompany(company: CompanyCheck) {
+    return this.decideCompany(`${company.employer_id}/verify`, { name: company.name, gstNumber: company.gst_number });
+  }
+
+  /** Turns a company down, or takes the badge off a verified one. */
+  static rejectCompany(employerId: string, reason: string) {
+    return this.decideCompany(`${employerId}/reject`, { reason });
+  }
+
+  static approveCompanyChange(changeId: string) {
+    return this.decideCompany(`changes/${changeId}/approve`, {});
+  }
+
+  static rejectCompanyChange(changeId: string, reason: string) {
+    return this.decideCompany(`changes/${changeId}/reject`, { reason });
   }
 
   // Users CRUD

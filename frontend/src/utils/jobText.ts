@@ -1,4 +1,4 @@
-import { formatSalaryRange, isYearlySalary } from './helpers';
+import { formatSalaryRange } from './helpers';
 
 /** '1 - 3 years', 'Fresher', or a dash when the job does not say. */
 export const showExperience = (job: any): string => {
@@ -11,11 +11,7 @@ export const showExperience = (job: any): string => {
 };
 
 /** The saved salary with its period, or 'Not Disclosed'. */
-export const showSalary = (job: any): string => {
-  const range = formatSalaryRange(job.salary_min, job.salary_max);
-  if (!(Number(job.salary_min) > 0 || Number(job.salary_max) > 0)) return range;
-  return `${range} per ${isYearlySalary(job.salary_min, job.salary_max) ? 'year' : 'month'}`;
-};
+export const showSalary = (job: any): string => formatSalaryRange(job.salary_min, job.salary_max);
 
 /** Requirements are a list, but some older jobs hold plain text. */
 export const toList = (value: unknown): string[] => {

@@ -2,18 +2,6 @@ export const generateId = (): string => {
   return Date.now().toString(36) + Math.random().toString(36).substr(2, 9);
 };
 
-export const formatSalary = (min?: number, max?: number): string => {
-  if (!min && !max) return 'Not Disclosed';
-  const format = (n: number) => {
-    if (n >= 100000) return (n / 100000).toFixed(1).replace(/\.0$/, '') + ' LPA';
-    if (n >= 1000) return (n / 1000).toFixed(0) + 'K';
-    return n.toString();
-  };
-  if (min !== undefined && max !== undefined) return `₹${format(min)} - ₹${format(max)}`;
-  if (min !== undefined) return `₹${format(min)}+`;
-  return `Up to ₹${format(max || 0)}`;
-};
-
 export const timeAgo = (dateStr?: string | null): string => {
   if (!dateStr) return 'Just now';
   const str = String(dateStr).trim();
@@ -90,28 +78,16 @@ export const formatNumber = (num: number): string => {
   return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 };
 
+/** A job's salary, for example '₹15,000 - ₹20,000 per month'. Every salary is saved per month. */
 export const formatSalaryRange = (min?: number | string | null, max?: number | string | null): string => {
-  const minValue = Number(min) || 0;
-  const maxValue = Number(max) || 0;
+  const from = Number(min) || 0;
+  const to = Number(max) || 0;
+  const rupees = (value: number) => `₹${value.toLocaleString('en-IN')}`;
 
-  if (minValue <= 0 && maxValue <= 0) return 'Not Disclosed';
-
-  const format = (value: number) =>
-    value.toLocaleString('en-IN');
-
-  if (minValue > 0 && maxValue > 0) {
-    return `₹${format(minValue)} - ₹${format(maxValue)}`;
-  }
-  if (minValue > 0) return `₹${format(minValue)}+`;
-  return `Up to ₹${format(maxValue)}`;
+  if (from <= 0 && to <= 0) return 'Not Disclosed';
+  if (from > 0 && to > 0) return `${from === to ? rupees(from) : `${rupees(from)} - ${rupees(to)}`} per month`;
+  return from > 0 ? `${rupees(from)}+ per month` : `Up to ${rupees(to)} per month`;
 };
-
-/**
- * Jobs posted on the website hold a yearly salary and jobs from the mobile app a monthly one. From one lakh
- * up it counts as yearly, the same rule as on the job cards.
- */
-export const isYearlySalary = (min?: number | string | null, max?: number | string | null): boolean =>
-  Math.max(Number(min) || 0, Number(max) || 0) >= 100000;
 
 export const escapeHtml = (str: string): string => {
   const div = document.createElement('div');

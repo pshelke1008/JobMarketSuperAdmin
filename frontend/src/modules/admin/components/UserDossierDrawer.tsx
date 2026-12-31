@@ -33,7 +33,7 @@ import {
   Globe,
   Layers
 } from 'lucide-react';
-import { copyToClipboard, getInitials, formatSalaryRange, isYearlySalary, safeWebLink } from '../../../utils/helpers';
+import { copyToClipboard, getInitials, formatSalaryRange, safeWebLink } from '../../../utils/helpers';
 
 export type DossierTab = 'overview' | 'activity' | 'applications' | 'saved_jobs' | 'support_tickets';
 
@@ -1261,7 +1261,6 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                                   {app.job_location && <span>📍 {app.job_location}</span>}
                                   <span>
                                     💰 {formatSalaryRange(app.salary_min, app.salary_max)}
-                                    {isYearlySalary(app.salary_min, app.salary_max) ? '/yr' : ((Number(app.salary_min) || 0) > 0 || (Number(app.salary_max) || 0) > 0) ? '/mo' : ''}
                                   </span>
                                 </div>
                               </div>
@@ -1464,7 +1463,6 @@ export const UserDossierDrawer: React.FC<UserDossierDrawerProps> = ({
                                 {sj.location && <span>📍 {sj.location}</span>}
                                 <span>
                                   💰 {formatSalaryRange(sj.salary_min, sj.salary_max)}
-                                  {isYearlySalary(sj.salary_min, sj.salary_max) ? '/yr' : ((Number(sj.salary_min) || 0) > 0 || (Number(sj.salary_max) || 0) > 0) ? '/mo' : ''}
                                 </span>
                                 {sj.job_type && <span>⏱ {sj.job_type}</span>}
                               </div>
