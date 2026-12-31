@@ -47,6 +47,8 @@ jobs:
 
   deploy-backend:
     name: Deploy SuperAdmin Backend to ECR & ECS
+    # Deploys run only when started by hand: Actions > this workflow > Run workflow.
+    if: github.event_name == 'workflow_dispatch'
     needs: verify
     runs-on: ubuntu-latest
     permissions:
@@ -93,6 +95,8 @@ jobs:
 
   deploy-frontend:
     name: Deploy SuperAdmin Frontend to S3 & CloudFront
+    # Deploys run only when started by hand: Actions > this workflow > Run workflow.
+    if: github.event_name == 'workflow_dispatch'
     needs: verify
     runs-on: ubuntu-latest
     permissions:
