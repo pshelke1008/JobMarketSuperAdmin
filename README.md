@@ -59,27 +59,21 @@ The GitHub Actions workflow in `.github/workflows/deploy-aws.yml` publishes the
 frontend to its private S3 bucket and CloudFront distribution. The API is deployed
 from `JobMarketBackend`. Deploy that first, because the site needs its admin routes.
 
-The workflow uses IAM access keys (not GitHub OIDC). Add these **repository
-secrets to JobMarketSuperAdmin**:
+Add these under **Settings > Secrets and variables > Actions > Variables** in
+JobMarketSuperAdmin:
 
-| Secret | Value |
+| Variable | Value |
 |---|---|
-| `AWS_ACCESS_KEY_ID` | Access key for the dedicated deployment IAM user |
-| `AWS_SECRET_ACCESS_KEY` | Secret key for that IAM user |
-| `ADMIN_S3_BUCKET` | Admin frontend bucket name from Terraform output `s3_admin_bucket` |
-| `ADMIN_CLOUDFRONT_DISTRIBUTION_ID` | Admin distribution ID from `cloudfront_admin_distribution_id` |
+| `AWS_DEPLOY_ROLE_ARN` | `terraform output -json github_deploy_role_arns`, the `superadmin` line |
+| `ADMIN_S3_BUCKET` | `terraform output -raw s3_admin_bucket` |
+| `ADMIN_CLOUDFRONT_DISTRIBUTION_ID` | `terraform output -raw cloudfront_admin_distribution_id` |
 
-The IAM user needs bucket list, object write and delete permissions, plus
-CloudFront invalidation on the admin distribution.
-
-Before deploying, apply the `terraform-greatkaam` folder with
-`enable_admin_backend = false`. It creates the IAM user
-`greatkaam-prod-github-deploy-superadmin`, and its admin CloudFront distribution
-sends `/api/*` to the main backend, so the site uses same-origin API URLs.
+No AWS keys are stored. GitHub signs in with a token that lasts for one run, and only
+from `main`. The `terraform-greatkaam` folder creates the role, the bucket and the
+distribution, which sends `/api/*` to the main backend.
 
 Deploys run only when you start the workflow by hand (Actions > this workflow >
-Run workflow). The AWS resources and GitHub repository
-secrets must exist before starting the workflow.
+Run workflow).
 
 ---
 

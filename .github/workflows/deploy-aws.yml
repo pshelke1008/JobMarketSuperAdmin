@@ -20,12 +20,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
           cache: 'npm'
           cache-dependency-path: |
             backend/package-lock.json
@@ -43,6 +43,7 @@ jobs:
         run: |
           cd frontend
           npm ci
+          npx tsc -b
           npm run build
 
   deploy-frontend:
@@ -51,16 +52,20 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     needs: verify
     runs-on: ubuntu-latest
+    concurrency:
+      group: superadmin-production
+      cancel-in-progress: false
     permissions:
       contents: read
+      id-token: write # signs in to AWS without a stored key
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
@@ -72,30 +77,29 @@ jobs:
           npm ci
           npm run build
 
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v4
+      - name: Sign in to AWS
+        uses: aws-actions/configure-aws-credentials@v6
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ap-south-1
 
       - name: Sync Static Assets to Private S3
         env:
-          ADMIN_S3_BUCKET: ${{ secrets.ADMIN_S3_BUCKET }}
+          ADMIN_S3_BUCKET: ${{ vars.ADMIN_S3_BUCKET }}
         run: |
           test -n "$ADMIN_S3_BUCKET"
           cd frontend
-          aws s3 sync dist/ "s3://$ADMIN_S3_BUCKET" --delete \
-            --cache-control "max-age=31536000, public, immutable" \
-            --region ap-south-1
-          aws s3 cp dist/index.html "s3://$ADMIN_S3_BUCKET/index.html" \
-            --cache-control "no-cache, no-store, must-revalidate" \
-            --content-type "text/html; charset=utf-8" \
-            --region ap-south-1
+          # Names in assets/ change with their content, so browsers can keep them. Older ones stay, because a page
+          # opened before this deploy still asks for them.
+          aws s3 sync dist/assets/ "s3://$ADMIN_S3_BUCKET/assets/" --cache-control "public, max-age=31536000, immutable"
+          aws s3 sync dist/ "s3://$ADMIN_S3_BUCKET/" --delete --cache-control "public, max-age=3600" \
+            --exclude "assets/*" --exclude index.html
+          # Last, so it never names a file that isn't there yet
+          aws s3 cp dist/index.html "s3://$ADMIN_S3_BUCKET/index.html" --cache-control "no-cache"
 
       - name: Invalidate Admin CloudFront Cache
         env:
-          ADMIN_CLOUDFRONT_DISTRIBUTION_ID: ${{ secrets.ADMIN_CLOUDFRONT_DISTRIBUTION_ID }}
+          ADMIN_CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.ADMIN_CLOUDFRONT_DISTRIBUTION_ID }}
         run: |
           test -n "$ADMIN_CLOUDFRONT_DISTRIBUTION_ID"
           aws cloudfront create-invalidation \
