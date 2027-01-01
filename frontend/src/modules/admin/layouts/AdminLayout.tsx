@@ -18,6 +18,8 @@ export const AdminLayout: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
+  // On phones and narrow windows the menu is hidden until it is asked for
+  const [menuOpen, setMenuOpen] = useState(false);
   // The waiting counts beside the menu items, and the name and logo above them
   const isAdmin = Boolean(currentUser && isAdminRole(currentUser.role));
   const waiting = useLiveData(() => AdminApiService.getPendingCounts(), 'waiting', { enabled: isAdmin });
@@ -49,6 +51,14 @@ export const AdminLayout: React.FC = () => {
       window.removeEventListener('settings-updated', reloadBranding);
     };
   }, [isAdmin, reloadWaiting, reloadBranding]);
+
+  useEffect(() => setMenuOpen(false), [location.pathname]);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const closeOnEscape = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false); };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [menuOpen]);
 
   const signedIn = hasSession();
   if (!signedIn) {
@@ -248,7 +258,8 @@ export const AdminLayout: React.FC = () => {
   return (
     <div className={`admin-layout ${collapsed ? 'collapsed' : ''}`}>
       {/* Left Sidebar */}
-      <aside className={`admin-sidebar ${collapsed ? 'collapsed' : ''}`}>
+      {menuOpen && <div className="sidebar-backdrop" onClick={() => setMenuOpen(false)} />}
+      <aside id="admin-menu" className={`admin-sidebar ${collapsed ? 'collapsed' : ''} ${menuOpen ? 'open' : ''}`}>
         <div className="sidebar-header">
           <div className="sidebar-brand" onClick={() => navigate('/admin/dashboard')}>
             {platformSettings.logo_url || (platformSettings.platform_name && platformSettings.platform_name !== 'GreatKaam') ? (
@@ -275,6 +286,9 @@ export const AdminLayout: React.FC = () => {
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="15 18 9 12 15 6"/></svg>
             )}
           </button>
+          <button className="sidebar-close-btn" onClick={() => setMenuOpen(false)} aria-label="Close menu">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
         </div>
 
         <nav className="sidebar-menu">
@@ -293,7 +307,7 @@ export const AdminLayout: React.FC = () => {
                   <button
                     key={item.label}
                     className={`sidebar-menu-item ${isActive ? 'active' : ''}`}
-                    onClick={() => navigate(item.path)}
+                    onClick={() => { setMenuOpen(false); navigate(item.path); }}
                     title={collapsed ? `${item.label}${badgeCount > 0 ? ` (${badgeCount} pending)` : ''}` : undefined}
                     style={{ position: 'relative' }}
                   >
@@ -355,6 +369,15 @@ export const AdminLayout: React.FC = () => {
         {/* Top Navbar */}
         <header className="admin-navbar">
           <div className="navbar-left">
+            <button
+              className="navbar-menu-btn"
+              onClick={() => { setCollapsed(false); setMenuOpen(true); }}
+              aria-label="Open menu"
+              aria-expanded={menuOpen}
+              aria-controls="admin-menu"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+            </button>
             <div className="breadcrumb">
               <span>Admin</span>
               <span className="breadcrumb-separator">/</span>
@@ -363,7 +386,7 @@ export const AdminLayout: React.FC = () => {
           </div>
 
           <div className="navbar-right">
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', marginRight: '12px' }}>
+            <div className="navbar-account" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', marginRight: '12px' }}>
               <span style={{ fontSize: '14px', fontWeight: '700', color: 'var(--text-primary)' }}>{currentUser.name}</span>
               <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>{currentUser.email}</span>
             </div>

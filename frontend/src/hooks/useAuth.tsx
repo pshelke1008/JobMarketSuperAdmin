@@ -9,6 +9,7 @@ interface LoginResult {
   user?: User;
   /** Set when a code was emailed and has to be entered to finish signing in. */
   mfaToken?: string;
+  message?: string;
 }
 
 interface AuthContextType {
@@ -97,7 +98,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return { success: false, error: data.errors?.[0]?.message || data.message || data.error || 'Login failed' };
       }
       if (data.data?.require2FA) {
-        return { success: false, mfaToken: data.data.mfaToken };
+        return { success: false, mfaToken: data.data.mfaToken, message: data.message };
       }
 
       const { accessToken, user: apiUser } = data.data;

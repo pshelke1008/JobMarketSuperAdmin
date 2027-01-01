@@ -318,7 +318,7 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* Real-Time Line Graphs Section: User Growth & Job Posted vs Job Filled */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(460px, 1fr))', gap: '16px', marginTop: '16px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(460px, 100%), 1fr))', gap: '16px', marginTop: '16px' }}>
         {/* 1. User Growth Chart */}
         <ErrorBoundary fallbackTitle="User Growth Chart Error">
           <LineChartWithNumbers

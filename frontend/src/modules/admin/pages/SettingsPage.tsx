@@ -395,6 +395,23 @@ export const SettingsPage: React.FC = () => {
                 onChange={e => handleChange('daily_job_limit', e.target.value)} 
               />
             </div>
+
+            <div className="form-group">
+              <label htmlFor="daily-email-limit" className="form-label" style={{ fontWeight: '700', fontSize: '12.5px', color: '#334155', marginBottom: '6px', display: 'block' }}>Emails Your Email Plan Allows per Day</label>
+              <input 
+                id="daily-email-limit"
+                type="number" 
+                min={10}
+                max={1000000}
+                step={1}
+                required
+                className="form-input" 
+                style={{ width: '100%', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '9px 12px', fontSize: '13px', color: '#0f172a', fontWeight: '500' }} 
+                value={settings.daily_email_limit ?? '300'} 
+                onChange={e => handleChange('daily_email_limit', e.target.value)} 
+              />
+              <p style={{ fontSize: '12px', color: '#64748b', margin: '4px 0 0 0' }}>Brevo's free plan allows 300. At 60% of this number, only codes for login, sign-up and passwords and your broadcasts still go out by email.</p>
+            </div>
           </div>
 
           <hr style={{ border: 'none', borderBottom: '1px solid #f1f5f9', margin: '2px 0' }} />

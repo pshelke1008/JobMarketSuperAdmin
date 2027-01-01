@@ -362,6 +362,100 @@
   flex: 1;
 }
 
+/* Broadcast page: the form, and beside it what people will see */
+.broadcast-columns {
+  display: grid;
+  grid-template-columns: 1.25fr 0.75fr;
+  gap: 24px;
+  align-items: start;
+}
+
+/* Phones and narrow windows: the page takes the whole width, and the menu slides over it when opened */
+.navbar-menu-btn,
+.sidebar-close-btn {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .admin-sidebar {
+    width: min(var(--sidebar-width), 84vw);
+    transform: translateX(-100%);
+    visibility: hidden;
+    box-shadow: none;
+    transition: transform 0.2s ease, visibility 0.2s;
+  }
+
+  .admin-sidebar.open {
+    transform: none;
+    visibility: visible;
+    box-shadow: 4px 0 25px rgba(15, 23, 42, 0.35);
+  }
+
+  .sidebar-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--z-fixed) - 1);
+    background: rgba(15, 23, 42, 0.5);
+  }
+
+  .admin-sidebar .sidebar-collapse-btn,
+  .admin-sidebar.collapsed .sidebar-collapse-btn {
+    display: none !important;
+  }
+
+  .navbar-menu-btn,
+  .sidebar-close-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    flex-shrink: 0;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+
+  .navbar-menu-btn {
+    margin-left: -8px;
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+  }
+
+  .sidebar-close-btn {
+    background: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    color: #ffffff;
+  }
+
+  .admin-main,
+  .admin-layout.collapsed .admin-main {
+    margin-left: 0;
+  }
+
+  .admin-navbar {
+    padding: 0 var(--space-4);
+  }
+
+  .admin-content {
+    padding: var(--space-4);
+  }
+
+  .filter-toolbar {
+    padding: var(--space-4);
+  }
+
+  .broadcast-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 580px) {
+  .navbar-account {
+    display: none !important;
+  }
+}
+
 .admin-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

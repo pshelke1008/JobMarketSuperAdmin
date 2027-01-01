@@ -15,6 +15,7 @@ export const AdminLoginPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [mfaToken, setMfaToken] = useState('');
+  const [codeMessage, setCodeMessage] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
@@ -42,7 +43,7 @@ export const AdminLoginPage: React.FC = () => {
         navigate('/admin/dashboard');
       } else if (result.mfaToken) {
         setMfaToken(result.mfaToken);
-        showToast('We emailed you a 6-digit code. Enter it to finish signing in.', 'info');
+        setCodeMessage(result.message || 'We emailed you a 6-digit code. Enter it to finish signing in.');
       } else {
         showToast(result.error || 'Invalid credentials or access denied.', 'error');
       }
@@ -68,7 +69,8 @@ export const AdminLoginPage: React.FC = () => {
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           {mfaToken ? (
           <div className="form-group">
-            <label className="form-label" style={{ fontSize: '12px', fontWeight: '600' }}>6-digit code from your email</label>
+            <label className="form-label" style={{ fontSize: '12px', fontWeight: '600' }}>6-digit login code</label>
+            <p style={{ color: 'var(--text-secondary)', fontSize: '13px', margin: '4px 0 10px' }}>{codeMessage}</p>
             <input
               type="text"
               inputMode="numeric"

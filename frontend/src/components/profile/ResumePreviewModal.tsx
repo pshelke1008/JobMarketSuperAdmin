@@ -164,13 +164,10 @@ export const ResumePreviewModal: React.FC<ResumePreviewModalProps> = ({ resume, 
       })
       .catch(err => {
         if (!isMounted) return;
-        if (resume.url) {
-          processUrl(resume.url);
-        } else {
-          console.error(err);
-          setErrorMsg('Failed to load resume file. Please verify upload.');
-          setLoading(false);
-        }
+        // Never the link in the record itself, which can lead to another website
+        console.error(err);
+        setErrorMsg('This resume cannot be opened. It is missing, or it is a link to another website.');
+        setLoading(false);
       });
 
     return () => {

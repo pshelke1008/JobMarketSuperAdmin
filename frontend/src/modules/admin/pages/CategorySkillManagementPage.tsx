@@ -148,7 +148,7 @@ export const CategorySkillManagementPage: React.FC = () => {
       ) : !data ? (
         <div className="admin-card"><LoadError message={error || ''} onRetry={fetchData} /></div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(480px, 1fr))', gap: '24px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(480px, 100%), 1fr))', gap: '24px' }}>
           
           {/* Categories Column */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>

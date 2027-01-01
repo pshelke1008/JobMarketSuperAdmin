@@ -154,7 +154,7 @@ export const BroadcastPage: React.FC = () => {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1.25fr 0.75fr', gap: '24px', alignItems: 'start' }}>
+      <div className="broadcast-columns">
         {/* Form */}
         <div style={{ background: '#fff', padding: '28px', borderRadius: '8px', border: '1px solid #e2e8f0', boxShadow: '0 2px 8px rgba(0,0,0,0.04)' }}>
           <div style={{ paddingBottom: '16px', marginBottom: '22px', borderBottom: '1px solid #f1f5f9' }}>
