@@ -1,0 +1,364 @@
+# Build and publish — Nirantix platform application workflow.
+# Copied from platform-engineering/docs/templates/application-build.yml.example.
+#
+# Per-repository values (everything else is deliberately identical across the
+# platform's application repositories):
+#   1. PRODUCT and SERVICE in `env:` below      → greatkaam / admin
+#   2. the branch list in `on.push.branches`    → main, development
+#   3. the branch → environment map in "Resolve"
+#   4. FREE_DISK_SPACE                          → false
+#
+# PRODUCT is not the repository name. The repository is JobMarketSuperAdmin; the
+# product token is `greatkaam` — it names the GHCR image, the server directory
+# (applications/greatkaam/), the secrets path and the monitoring labels.
+#
+# One environment per push, derived from the branch: development → dev,
+# main → prod. A branch with no mapping stops the run rather than guessing.
+# Merging to `development` builds, publishes to GHCR and deploys dev on the
+# platform host over SSH (forced command — it can run only app-deploy-ssh.sh).
+# PROD IS NOT DEPLOYED FROM A MERGE: it is the deploy-prod job below, reached
+# only through Run workflow with the deploy box ticked.
+
+name: Build and publish
+
+on:
+  push:
+    # development only for now: prod deploys will go to AWS via their own
+    # workflow (pagaarapp pattern). Add main back here if that changes - and
+    # commit a deploy/prod.env first, or the required VITE_API_URL is empty
+    # and the Dockerfile refuses the build.
+    branches: [development]
+    # A commit that cannot change the application must not spend a build —
+    # these are full arm64 QEMU builds.
+    paths-ignore:
+      - '**/*.md'
+      - '.github/**'
+      - 'tests/**'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment token — dev, stage or prod"
+        required: true
+        default: dev
+        type: choice
+        options: [dev, stage, prod]
+      deploy:
+        description: "Promote to prod on the server after building. This tick is the approval."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+# Two pushes to the same branch in quick succession would otherwise race to
+# publish, and the loser could finish last and win the tag.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # PER-REPOSITORY.
+  PRODUCT: greatkaam
+  SERVICE: admin
+  FREE_DISK_SPACE: 'false'
+  # The platform host is an Oracle Ampere A1 (aarch64); GitHub's runners are
+  # x86_64. linux/arm64 ONLY — nothing on the platform runs amd64, and an
+  # amd64 image builds, pushes and verifies exactly like a correct one; it is
+  # simply unrunnable, discovered only by a failed deploy.
+  TARGET_PLATFORM: linux/arm64
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.v.outputs.environment }}
+
+    steps:
+      - name: Reclaim runner disk
+        if: env.FREE_DISK_SPACE == 'true'
+        run: |
+          set -euo pipefail
+          echo "before:"; df -h / | tail -1
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /usr/local/share/powershell \
+            /usr/share/swift
+          echo "after:"; df -h / | tail -1
+
+      - uses: actions/checkout@v7
+        with:
+          # git describe needs tags and history; a shallow clone yields a bare
+          # SHA and silently loses the release name.
+          fetch-depth: 0
+
+      - name: Resolve environment, version and image
+        id: v
+        run: |
+          set -euo pipefail
+
+          # PER-REPOSITORY. workflow_dispatch wins; otherwise the branch maps.
+          if [ -n "${{ inputs.environment }}" ]; then
+            ENVIRONMENT="${{ inputs.environment }}"
+          else
+            case "${{ github.ref_name }}" in
+              main)        ENVIRONMENT=prod ;;
+              development) ENVIRONMENT=dev  ;;
+              *)
+                echo "::error::no environment mapped for branch '${{ github.ref_name }}' — add it to the case statement AND to on.push.branches, or this pushes nothing"
+                exit 1
+                ;;
+            esac
+          fi
+
+          # Environment tokens are exactly dev, stage, prod. Never production,
+          # never staging.
+          case "$ENVIRONMENT" in
+            dev|stage|prod) ;;
+            *) echo "::error::ENVIRONMENT is '$ENVIRONMENT' — must be dev, stage or prod"; exit 1 ;;
+          esac
+
+          VERSION="$(git describe --tags --always)"
+          GIT_SHA="$(git rev-parse HEAD)"
+
+          # Refuse rather than default: an untagged, unresolvable version is
+          # exactly what produces untraceable images.
+          if [ -z "$VERSION" ] || [ "$VERSION" = "dev" ]; then
+            echo "::error::git describe produced '$VERSION' — refusing to publish an untraceable image"
+            exit 1
+          fi
+
+          IMAGE="ghcr.io/${{ github.repository_owner }}/${PRODUCT}-${SERVICE}"
+          # Lowercase: GHCR rejects an uppercase path component.
+          IMAGE="$(printf '%s' "$IMAGE" | tr '[:upper:]' '[:lower:]')"
+
+          {
+            echo "environment=$ENVIRONMENT"
+            echo "version=$VERSION"
+            echo "git_sha=$GIT_SHA"
+            echo "image=$IMAGE"
+            echo "ref=${IMAGE}:${ENVIRONMENT}-${VERSION}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "will publish ${IMAGE}:${ENVIRONMENT}-${VERSION}"
+
+      # Build-time arguments come from the repository's committed, non-secret
+      # deploy/<env>.env — the same file the server passes to
+      # `docker compose --env-file`. VITE_* values are compiled into the bundle,
+      # so the bundle and the Traefik router cannot disagree about hostnames.
+      - name: Load build arguments
+        id: args
+        run: |
+          set -euo pipefail
+          ENV_FILE="deploy/${{ steps.v.outputs.environment }}.env"
+          [ -f "$ENV_FILE" ] || { echo "::error::${ENV_FILE} not found — CI reads build arguments from it"; exit 1; }
+
+          BUILD_ARGS=""
+          for key in VITE_API_URL VITE_GOOGLE_CLIENT_ID NEXT_PUBLIC_API_BASE; do
+            value="$(grep -E "^${key}=" "$ENV_FILE" | head -1 | cut -d= -f2- || true)"
+            if [ -n "$value" ]; then
+              BUILD_ARGS="${BUILD_ARGS}${key}=${value}"$'\n'
+              echo "$key=$value"
+            fi
+          done
+
+          {
+            echo "build_args<<__EOF__"
+            printf '%s' "$BUILD_ARGS"
+            echo "__EOF__"
+          } >> "$GITHUB_OUTPUT"
+
+      # Registers binfmt_misc handlers so an x86 runner can execute aarch64
+      # binaries during the build.
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: ${{ env.TARGET_PLATFORM }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Tags are immutable. An existing tag means this commit is already
+      # published: skip, do not fail. A failed run that never pushed leaves no
+      # tag, so a genuine retry still works.
+      - name: Refuse to overwrite a published tag
+        id: exists
+        run: |
+          set -euo pipefail
+          if docker manifest inspect "${{ steps.v.outputs.ref }}" >/dev/null 2>&1; then
+            echo "::notice::${{ steps.v.outputs.ref }} is already published — skipping"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/build-push-action@v6
+        if: steps.exists.outputs.skip == 'false'
+        with:
+          context: .
+          file: Dockerfile
+          platforms: ${{ env.TARGET_PLATFORM }}
+          push: true
+          # Attestations off: they surface as untagged GHCR versions whose
+          # deletion destroys the tagged image (see the platform template).
+          provenance: false
+          sbom: false
+          tags: ${{ steps.v.outputs.ref }}
+          build-args: |
+            VERSION=${{ steps.v.outputs.version }}
+            GIT_SHA=${{ steps.v.outputs.git_sha }}
+            BUILD_DATE=${{ github.event.repository.updated_at }}
+            ${{ steps.args.outputs.build_args }}
+          # revision answers "what code is running"; the com.nirantix.* set is
+          # what cAdvisor and Alloy relabel into Prometheus and Loki.
+          labels: |
+            org.opencontainers.image.revision=${{ steps.v.outputs.git_sha }}
+            org.opencontainers.image.version=${{ steps.v.outputs.version }}
+            org.opencontainers.image.created=${{ github.event.repository.updated_at }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            com.nirantix.product=${{ env.PRODUCT }}
+            com.nirantix.service=${{ env.SERVICE }}
+            com.nirantix.env=${{ steps.v.outputs.environment }}
+            com.nirantix.team=platform
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Verify the labels and the architecture survived the build — asks the
+      # registry (a fresh pull), not the build. An image for the wrong
+      # architecture is a failed build, however green the build was.
+      - name: Verify revision label
+        if: steps.exists.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          image="${{ steps.v.outputs.ref }}"
+          want_arch="${TARGET_PLATFORM#linux/}"
+
+          docker pull -q --platform "$TARGET_PLATFORM" "$image"
+
+          got_arch="$(docker inspect "$image" --format '{{.Architecture}}')"
+          if [ "$got_arch" != "$want_arch" ]; then
+            echo "::error::image architecture is '$got_arch', expected '$want_arch' — this would not run on the server"
+            exit 1
+          fi
+
+          rev="$(docker inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
+          env_label="$(docker inspect "$image" --format '{{index .Config.Labels "com.nirantix.env"}}')"
+          if [ "$rev" != "${{ steps.v.outputs.git_sha }}" ]; then
+            echo "::error::revision label is '$rev', expected '${{ steps.v.outputs.git_sha }}'"
+            exit 1
+          fi
+          if [ "$env_label" != "${{ steps.v.outputs.environment }}" ]; then
+            echo "::error::com.nirantix.env is '$env_label', expected '${{ steps.v.outputs.environment }}'"
+            exit 1
+          fi
+          echo "published $image"
+          echo "  revision $rev"
+          echo "  env      $env_label"
+          echo "  arch     $got_arch"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ${{ env.PRODUCT }}-${{ env.SERVICE }}"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| image | \`${{ steps.v.outputs.ref }}\` |"
+            echo "| environment | ${{ steps.v.outputs.environment }} |"
+            echo "| revision | \`${{ steps.v.outputs.git_sha }}\` |"
+            echo "| already published | ${{ steps.exists.outputs.skip }} |"
+            echo
+            echo "Deploy with:"
+            echo '```bash'
+            echo "/opt/platform/scripts/app-deploy.sh --app ${{ env.PRODUCT }} --env ${{ steps.v.outputs.environment }} --service ${{ env.SERVICE }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ==========================================================================
+  # deploy — this repository's own service, in dev, and nothing else.
+  # The SSH key's forced command on the server accepts exactly
+  # `deploy <app> <service> <env>` and nothing else.
+  # ==========================================================================
+  deploy:
+    needs: build
+    if: needs.build.outputs.environment == 'dev'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger deploy over SSH
+        env:
+          ENVIRONMENT: ${{ needs.build.outputs.environment }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          PRODUCT: greatkaam
+          SERVICE: admin
+        run: |
+          set -euo pipefail
+          for v in DEPLOY_HOST DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS; do
+            [ -n "${!v}" ] || { echo "::error::secret $v is not set"; exit 1; }
+          done
+
+          install -d -m 0700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY"     > ~/.ssh/ci-deploy
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 0600 ~/.ssh/ci-deploy
+
+          # StrictHostKeyChecking=yes with a pinned known_hosts, never `no`.
+          ssh -i ~/.ssh/ci-deploy \
+              -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=yes \
+              -o ConnectTimeout=15 \
+              -o ServerAliveInterval=30 \
+              deploy@"$DEPLOY_HOST" "deploy ${PRODUCT} ${SERVICE} ${ENVIRONMENT}"
+
+      - name: Remove the key
+        if: always()
+        run: shred -u ~/.ssh/ci-deploy 2>/dev/null || rm -f ~/.ssh/ci-deploy
+
+  # ==========================================================================
+  # deploy-prod — promotion, and only when a person asks for it.
+  # NEVER runs on a push: workflow_dispatch + the deploy checkbox is the
+  # approval, and github.actor is logged so it carries a name.
+  # ==========================================================================
+  deploy-prod:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Promote to production over SSH
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          PRODUCT: greatkaam
+          SERVICE: admin
+        run: |
+          set -euo pipefail
+          for v in DEPLOY_HOST DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS; do
+            [ -n "${!v}" ] || { echo "::error::secret $v is not set"; exit 1; }
+          done
+
+          install -d -m 0700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/ci-deploy-prod
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS"  > ~/.ssh/known_hosts
+          chmod 0600 ~/.ssh/ci-deploy-prod
+
+          echo "promoting ${PRODUCT}/prod/${SERVICE} — approved by ${{ github.actor }}"
+          ssh -i ~/.ssh/ci-deploy-prod \
+              -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=yes \
+              -o ConnectTimeout=15 \
+              -o ServerAliveInterval=30 \
+              deploy@"$DEPLOY_HOST" "deploy ${PRODUCT} ${SERVICE} prod"
+
+      - name: Remove the key
+        if: always()
+        run: shred -u ~/.ssh/ci-deploy-prod 2>/dev/null || rm -f ~/.ssh/ci-deploy-prod

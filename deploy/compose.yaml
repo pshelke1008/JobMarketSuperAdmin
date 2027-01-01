@@ -1,0 +1,79 @@
+# GreatKaam admin control panel — application compose for the Nirantix platform.
+#
+# Self-contained: stays in the repo's deploy/ folder. On the server this repo
+# is cloned to /opt/platform/applications/greatkaam/<env>/admin/ and deployed with
+#   /opt/platform/scripts/app-deploy.sh --app greatkaam --env dev --service admin
+#
+# Everything that differs between environments is interpolated from a
+# committed, non-secret env file passed with --env-file (deploy/dev.env).
+# There are no defaults for ENVIRONMENT or ADMIN_HOST on purpose: a forgotten
+# --env-file must fail loudly rather than quietly publish a dev bundle on the
+# production hostname.
+#
+# The bundle calls the API at RELATIVE /api/v1/* paths with cookie auth, so
+# the greatkaam API service for this environment must carry a Traefik router
+#   Host(`${ADMIN_HOST}`) && PathPrefix(`/api/`)  at priority 1000
+# (JobMarketBackend/deploy/compose.yaml). Deploy/verify the API BEFORE this
+# service: without that router, every sign-in here answers 502
+# API_ROUTING_MISSING with a healthy container behind it. No `database`
+# network: this app never talks to PostgreSQL, only to the API via Traefik.
+
+name: ${ENVIRONMENT:?ENVIRONMENT is required — pass --env-file deploy/dev.env}-greatkaam-admin
+
+services:
+  admin:
+    # Built and published by .github/workflows/build.yml. The server pulls; it
+    # does not build. No `build:` block deliberately: compose would turn a
+    # failed pull into a silent local build.
+    #
+    # Environment-scoped tag, :? on both fields, never :- — platform-wide
+    # convention, and dev/prod images of one commit must never share a tag.
+    image: ghcr.io/pshelke1008/greatkaam-admin:${ENVIRONMENT:?see deploy/dev.env}-${VERSION:?VERSION is required — exported by app-deploy.sh}
+    restart: unless-stopped
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    # Immutable root filesystem — the server only reads the built bundle it
+    # ships with. no-new-privileges blocks setuid escalation.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+    # No env_file: this serves a static bundle and has no use for the
+    # application's secrets.
+
+    networks:
+      proxy: {}
+
+    labels:
+      - "com.nirantix.product=greatkaam"
+      - "com.nirantix.service=admin"
+      - "com.nirantix.env=${ENVIRONMENT}"
+      - "traefik.enable=true"
+      # Router/service names carry the env token: Traefik's namespace is
+      # host-wide and a duplicate name silently swallows the other's traffic.
+      # Default priority: the API's PathPrefix(`/api/`) router on this same
+      # hostname outranks it at 1000, so /api never lands here.
+      - "traefik.http.routers.greatkaam-admin-${ENVIRONMENT}.rule=Host(`${ADMIN_HOST:?ADMIN_HOST is required — see deploy/dev.env}`)"
+      - "traefik.http.routers.greatkaam-admin-${ENVIRONMENT}.entrypoints=websecure"
+      - "traefik.http.routers.greatkaam-admin-${ENVIRONMENT}.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.greatkaam-admin-${ENVIRONMENT}.service=greatkaam-admin-${ENVIRONMENT}"
+      - "traefik.http.services.greatkaam-admin-${ENVIRONMENT}.loadbalancer.server.port=3000"
+
+    deploy:
+      resources:
+        limits:
+          # A Node process serving static files idles around 50-70 MB. The
+          # ceiling satisfies the platform's per-container limit rule.
+          cpus: "0.5"
+          memory: ${ADMIN_MEMORY_LIMIT:-256M}
+
+networks:
+  proxy:
+    external: true
