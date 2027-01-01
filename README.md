@@ -1,24 +1,12 @@
 # GreatKaam Admin Control Panel
 
-Standalone admin panel for the GreatKaam platform. Fully isolated — can be pushed to its own Git repository and deployed independently.
-
-## Structure
-
-```
-SuperAdmin/
-└── frontend/     # Vite + React 19 + TypeScript admin SPA
-```
-
----
-
-## Frontend
+Standalone admin panel for the GreatKaam platform: a Vite + React 19 + TypeScript SPA at the repo root, deployed independently of the other repos.
 
 **Tech:** Vite · React 19 · TypeScript · react-router-dom · lucide-react
 
 ### Setup
 
 ```bash
-cd frontend
 npm install
 ```
 
@@ -108,20 +96,4 @@ There is no sign-up for admins. Make one with `./setup.sh make-admin EMAIL` in
 | `GET` | `/api/v1/admin/advertisements` | Manage ads |
 | `GET` | `/api/admin/support` | Support tickets |
 
----
-
-## Pushing to a Separate Git Repo
-
-```bash
-cd SuperAdmin
-
-# Initialize a new Git repo (do NOT use the parent repo)
-git init
-git add .
-git commit -m "Initial SuperAdmin standalone setup"
-
-# Add your remote
-git remote add origin https://github.com/your-org/JobMarketSuperAdmin.git
-git push -u origin main
-```
 

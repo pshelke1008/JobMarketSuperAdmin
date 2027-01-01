@@ -5,9 +5,6 @@ on:
     branches:
       - main
       - production
-    paths:
-      - 'frontend/**'
-      - '.github/workflows/deploy-aws.yml'
   workflow_dispatch:
 
 permissions:
@@ -26,11 +23,9 @@ jobs:
         with:
           node-version: 24
           cache: 'npm'
-          cache-dependency-path: frontend/package-lock.json
 
       - name: Verify Frontend Build
         run: |
-          cd frontend
           npm ci
           npm run typecheck
           npm run build
@@ -56,11 +51,9 @@ jobs:
         with:
           node-version: 24
           cache: 'npm'
-          cache-dependency-path: frontend/package-lock.json
 
       - name: Build Frontend
         run: |
-          cd frontend
           npm ci
           npm run build
 
@@ -75,7 +68,6 @@ jobs:
           ADMIN_S3_BUCKET: ${{ vars.ADMIN_S3_BUCKET }}
         run: |
           test -n "$ADMIN_S3_BUCKET"
-          cd frontend
           # Names in assets/ change with their content, so browsers can keep them. Older ones stay, because a page
           # opened before this deploy still asks for them.
           aws s3 sync dist/assets/ "s3://$ADMIN_S3_BUCKET/assets/" --cache-control "public, max-age=31536000, immutable"
