@@ -1,0 +1,29 @@
+# .github/workflows/verify.yml — type check and build gate.
+#
+# Restores the verify job of the deleted deploy-aws.yml: build.yml
+# watches only `development`, and the prod deploy workflow builds through
+# the Dockerfile, whose `vite build` strips types without checking them —
+# so this is the only place a type error on main turns a check red.
+name: Verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
