@@ -1,0 +1,311 @@
+# .github/workflows/deploy-aws-prod.yml — build to ECR, deploy to ECS
+# (AWS prod). BUTTON ONLY, by decision (2026-11-16, platform doctrine):
+# no push trigger — a person clicks Run workflow with branch = main, and
+# the OIDC prod role trusts only refs/heads/main.
+#
+# This REPLACES the old deploy-aws.yml (S3 + CloudFront), deleted in the
+# same commit: the admin runs behind Traefik on the shared host, because
+# its session renewal fetches a relative /api/v1/auth/refresh with the
+# default same-origin credentials — a cross-origin CDN would silently
+# break token renewal (platform-engineering
+# docs/runbooks/greatkaam-prod.md, admin decision).
+#
+# No app build args: the admin bundle calls the API at relative /api/v1/*
+# on its own origin, and Traefik routes
+# Host(admin.greatkaam.com) && PathPrefix(/api/) to the api container.
+# Prod deploys are make-before-break (Terraform sets 100/200).
+
+name: Deploy to AWS (prod)
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  id-token: write # the OIDC token — this IS the AWS credential
+  contents: read
+
+concurrency:
+  group: deploy-aws-prod
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  AWS_ROLE: arn:aws:iam::131708658396:role/github-deploy-prod
+  ECR_REGISTRY: 131708658396.dkr.ecr.ap-south-1.amazonaws.com
+  ECR_REPOSITORY: greatkaam-admin
+  CLUSTER: nirantix-prod
+  SERVICE: greatkaam-admin-prod
+  FAMILY: greatkaam-admin-prod
+  CONTAINER_NAME: admin
+  TARGET_PLATFORM: linux/arm64 # the prod host is Graviton, same as OCI
+
+jobs:
+  deploy:
+    # The OIDC trust already refuses other branches; this guard keeps the
+    # invariant in the repo too, so loosening IAM later cannot silently
+    # let a feature-branch dispatch deploy.
+    if: github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # git describe needs history
+
+      - name: Resolve version and image
+        id: v
+        run: |
+          set -euo pipefail
+          VERSION="$(git describe --tags --always)"
+          GIT_SHA="$(git rev-parse HEAD)"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "dev" ]; then
+            echo "::error::git describe produced '$VERSION' — refusing to publish an untraceable image"
+            exit 1
+          fi
+          {
+            echo "version=$VERSION"
+            echo "git_sha=$GIT_SHA"
+            echo "ref=${ECR_REGISTRY}/${ECR_REPOSITORY}:prod-${VERSION}"
+            echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
+          echo "will publish ${ECR_REGISTRY}/${ECR_REPOSITORY}:prod-${VERSION}"
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # ECR tags are immutable (set on the repository, not here), so a
+      # re-run on the same commit must skip the push, not fail it. Only
+      # ImageNotFound means "not published" — any other error fails here,
+      # not twenty emulated minutes later against the immutable tag.
+      - name: Check whether this tag is already published
+        id: exists
+        env:
+          # Via env, never inline ${{ }} in the script: git refnames can
+          # carry shell metacharacters.
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ERR="$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
+               --image-ids imageTag="prod-${VERSION}" 2>&1 >/dev/null)"; then
+            echo "::notice::prod-${VERSION} already in ECR — skipping build"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif printf '%s' "$ERR" | grep -q ImageNotFoundException; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::could not query ECR: $ERR"
+            exit 1
+          fi
+
+      - uses: docker/setup-qemu-action@v3
+        if: steps.exists.outputs.skip == 'false'
+        with:
+          platforms: ${{ env.TARGET_PLATFORM }}
+      - uses: docker/setup-buildx-action@v3
+        if: steps.exists.outputs.skip == 'false'
+
+      - uses: docker/build-push-action@v6
+        if: steps.exists.outputs.skip == 'false'
+        with:
+          context: .
+          file: Dockerfile
+          platforms: ${{ env.TARGET_PLATFORM }}
+          push: true
+          tags: ${{ steps.v.outputs.ref }}
+          build-args: |
+            VERSION=${{ steps.v.outputs.version }}
+            GIT_SHA=${{ steps.v.outputs.git_sha }}
+            BUILD_DATE=${{ steps.v.outputs.build_date }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.v.outputs.git_sha }}
+            org.opencontainers.image.version=${{ steps.v.outputs.version }}
+            org.opencontainers.image.created=${{ steps.v.outputs.build_date }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            com.nirantix.product=greatkaam
+            com.nirantix.service=admin
+            com.nirantix.env=prod
+            com.nirantix.team=platform
+          # Distinct scope: build.yml builds the same commit concurrently
+          # and two mode=max exports into the shared default scope race
+          # and double the 10 GB cache budget pressure.
+          cache-from: type=gha,scope=deploy-aws-prod
+          cache-to: type=gha,mode=max,scope=deploy-aws-prod
+
+      # build.yml calls this THE CHECK THAT WAS MISSING. NOT gated on the
+      # skip flag: tags are immutable, so a re-run after a failed verify
+      # would otherwise deploy the exact image the check rejected.
+      - name: Verify architecture and revision label
+        env:
+          IMAGE_REF: ${{ steps.v.outputs.ref }}
+          GIT_SHA: ${{ steps.v.outputs.git_sha }}
+        run: |
+          set -euo pipefail
+          image="$IMAGE_REF"
+          docker pull -q --platform "$TARGET_PLATFORM" "$image"
+          got_arch="$(docker inspect "$image" --format '{{.Architecture}}')"
+          if [ "$got_arch" != "${TARGET_PLATFORM#linux/}" ]; then
+            echo "::error::image architecture is '$got_arch', expected '${TARGET_PLATFORM#linux/}' — this would not run on the prod host"
+            exit 1
+          fi
+          rev="$(docker inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
+          if [ "$rev" != "$GIT_SHA" ]; then
+            echo "::error::revision label is '$rev', expected '$GIT_SHA'"
+            exit 1
+          fi
+          # A bundle baked for the wrong environment is indistinguishable
+          # from correct until deployed — same check build.yml runs.
+          env_label="$(docker inspect "$image" --format '{{index .Config.Labels "com.nirantix.env"}}')"
+          if [ "$env_label" != "prod" ]; then
+            echo "::error::com.nirantix.env is '$env_label', expected 'prod'"
+            exit 1
+          fi
+          echo "verified: arch=$got_arch revision=$rev env=$env_label"
+
+      # The first session was minted before the build; an emulated build
+      # on a cold cache can outlive the role's 1-hour maximum, and an
+      # expired token here would strand the deploy AFTER the immutable
+      # tag was pushed. Re-assuming is free.
+      - name: Refresh AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # Terraform owns the task definition shape; this registers the same
+      # shape with the new image, tagged env=prod (the deploy role refuses
+      # an untagged registration's later use).
+      - name: Register new task definition
+        id: taskdef
+        env:
+          IMAGE_REF: ${{ steps.v.outputs.ref }}
+        run: |
+          set -euo pipefail
+          aws ecs describe-task-definition --task-definition "$FAMILY" \
+            --query taskDefinition --output json \
+          | jq --arg IMAGE "$IMAGE_REF" --arg NAME "$CONTAINER_NAME" '
+              (.containerDefinitions[] | select(.name == $NAME)).image = $IMAGE
+              | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                    .compatibilities, .registeredAt, .registeredBy)' \
+          > taskdef.json
+
+          # select() on a non-matching name is a silent no-op; registering
+          # the unchanged definition would deploy the OLD image as green.
+          GOT="$(jq -r --arg NAME "$CONTAINER_NAME" \
+                   '.containerDefinitions[] | select(.name == $NAME) | .image' taskdef.json)"
+          if [ "$GOT" != "$IMAGE_REF" ]; then
+            echo "::error::container '$CONTAINER_NAME' not found or image not swapped (got '$GOT')"
+            exit 1
+          fi
+          ARN="$(aws ecs register-task-definition \
+                   --cli-input-json file://taskdef.json \
+                   --tags key=env,value=prod \
+                   --query taskDefinition.taskDefinitionArn --output text)"
+          echo "arn=$ARN" >> "$GITHUB_OUTPUT"
+          echo "registered $ARN"
+
+      # A slow build plus a slow rollout can approach the 1-hour session
+      # cap; an expired token here would break both failure detection
+      # and the scale-back remediation.
+      - name: Refresh AWS credentials again (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy the service
+        env:
+          TASKDEF_ARN: ${{ steps.taskdef.outputs.arn }}
+        run: |
+          set -euo pipefail
+          # Terraform owns desired_count; a deploy only changes the image.
+          # The single exception is first boot (0 -> 1).
+          # Note: this cannot tell "never booted" from "deliberately
+          # scaled to 0" — a button deploy waking a paused service is
+          # accepted.
+          CURRENT="$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
+                       --query 'services[0].desiredCount' --output text)"
+          COUNT_ARGS=()
+          if [ "$CURRENT" = "0" ]; then COUNT_ARGS=(--desired-count 1); fi
+
+          # If the FIRST-boot deploy fails, the circuit breaker rolls back
+          # to Terraform's bootstrap task definition, whose image does not
+          # exist — at desired 1 that flaps CannotPullContainerError
+          # forever on the small host. Return to the pre-deploy count.
+          fail() {
+            echo "::error::$1"
+            if [ "${#COUNT_ARGS[@]}" -gt 0 ]; then
+              echo "scaling back to 0 — the pre-deploy state (rollback target would be the nonexistent bootstrap image)"
+              aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --desired-count 0 >/dev/null || true
+            fi
+            exit 1
+          }
+
+          aws ecs update-service \
+            --cluster "$CLUSTER" \
+            --service "$SERVICE" \
+            --task-definition "$TASKDEF_ARN" \
+            "${COUNT_ARGS[@]}" >/dev/null
+
+          # Poll rolloutState: `wait services-stable` hard-caps at 10
+          # minutes and returns calmly after a circuit-breaker rollback.
+          # The break requires the PRIMARY deployment to BE the new
+          # revision — a stale read just after update-service can show
+          # the previous deployment as COMPLETED.
+          echo "waiting for the rollout to stabilise..."
+          STATE=UNKNOWN PRIMARY_TD=unknown API_FAILS=0
+          for i in $(seq 1 120); do
+            if OUT="$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
+                --query 'services[0].deployments[?status==`PRIMARY`] | [0].[taskDefinition,rolloutState]' \
+                --output text 2>&1)"; then
+              API_FAILS=0
+              read -r PRIMARY_TD STATE <<< "$OUT"
+            else
+              # Tolerate a transient throttle, but a persistently failing
+              # API must surface its real error, not 20 minutes of
+              # spinning ending in a false "rolled back" verdict.
+              API_FAILS=$((API_FAILS + 1))
+              if [ "$API_FAILS" -ge 6 ]; then fail "cannot read the service state: $OUT"; fi
+              sleep 15; continue
+            fi
+            if [ "$PRIMARY_TD" = "$TASKDEF_ARN" ] && { [ "$STATE" = "COMPLETED" ] || [ "$STATE" = "FAILED" ]; }; then break; fi
+            # After a circuit-breaker rollback the OLD revision becomes
+            # PRIMARY again; stop waiting for a revision that will never
+            # return.
+            if [ "$PRIMARY_TD" != "$TASKDEF_ARN" ] && [ "$i" -gt 6 ] && [ "$STATE" = "COMPLETED" ]; then break; fi
+            sleep 15
+          done
+          if [ "$PRIMARY_TD" != "$TASKDEF_ARN" ]; then
+            fail "service is serving $PRIMARY_TD, not the new revision — the rollout was rolled back"
+          fi
+          if [ "$STATE" = "IN_PROGRESS" ]; then
+            # Still rolling out the right revision: slower than our
+            # ceiling is not failure, and cancelling a live first boot
+            # (scale back to 0) would kill a deploy about to succeed.
+            echo "::error::rollout still IN_PROGRESS after 30 minutes — not cancelling; watch the service and re-run if it never settles"
+            exit 1
+          fi
+          if [ "$STATE" != "COMPLETED" ]; then
+            fail "rollout state is $STATE after waiting — the deploy did not complete (FAILED = circuit breaker rolled back)"
+          fi
+          echo "deployed $TASKDEF_ARN"
+
+      - name: Summary
+        if: always()
+        env:
+          IMAGE_REF: ${{ steps.v.outputs.ref }}
+          TASKDEF_ARN: ${{ steps.taskdef.outputs.arn }}
+          GIT_SHA: ${{ steps.v.outputs.git_sha }}
+        run: |
+          {
+            echo "### greatkaam admin → AWS prod"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| image | \`$IMAGE_REF\` |"
+            echo "| task definition | \`$TASKDEF_ARN\` |"
+            echo "| revision | \`$GIT_SHA\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
